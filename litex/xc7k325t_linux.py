@@ -34,33 +34,33 @@ _io = [
         IOStandard("LVCMOS33"),
     ),
 
-    # TODO: Populate Bank 32 (DQ/DQS/DM) & Bank 33 (A/BA/Ctrl) DDR3L pins from core board schematic
+    # Bank 32 (DQ/DQS/DM) populated from core board schematic; confirm remaining Bank 33 TODO_* pins
     ("ddram", 0,
         Subsignal("a", Pins(
-            "TODO_A0 TODO_A1 TODO_A2 TODO_A3 TODO_A4 TODO_A5 TODO_A6 TODO_A7 "
-            "TODO_A8 TODO_A9 TODO_A10 TODO_A11 TODO_A12 TODO_A13 TODO_A14"),
+            "AE12 TODO_A1 TODO_A2 AF12 TODO_A4 W10 W9 TODO_A7 "
+            "Y8 TODO_A9 Y7 Y10 TODO_A12 TODO_A13 Y11"),
             IOStandard("SSTL15")),
-        Subsignal("ba",      Pins("TODO_BA0 TODO_BA1 TODO_BA2"), IOStandard("SSTL15")),
+        Subsignal("ba",      Pins("V8 TODO_BA1 AE13"), IOStandard("SSTL15")),
         Subsignal("ras_n",   Pins("TODO_RAS_N"), IOStandard("SSTL15")),
-        Subsignal("cas_n",   Pins("TODO_CAS_N"), IOStandard("SSTL15")),
-        Subsignal("we_n",    Pins("TODO_WE_N"),  IOStandard("SSTL15")),
-        Subsignal("cs_n",    Pins("TODO_CS_N"),  IOStandard("SSTL15")),
-        Subsignal("dm",      Pins("TODO_DM0 TODO_DM1 TODO_DM2 TODO_DM3"), IOStandard("SSTL15")),
+        Subsignal("cas_n",   Pins("AE8"),        IOStandard("SSTL15")),
+        Subsignal("we_n",    Pins("V7"),         IOStandard("SSTL15")),
+        Subsignal("cs_n",    Pins("AF13"),       IOStandard("SSTL15")),
+        Subsignal("dm",      Pins("AF15 AA15 AB19 V14"), IOStandard("SSTL15")),
         Subsignal("dq",      Pins(
-            "TODO_DQ0  TODO_DQ1  TODO_DQ2  TODO_DQ3  TODO_DQ4  TODO_DQ5  TODO_DQ6  TODO_DQ7  "
-            "TODO_DQ8  TODO_DQ9  TODO_DQ10 TODO_DQ11 TODO_DQ12 TODO_DQ13 TODO_DQ14 TODO_DQ15 "
-            "TODO_DQ16 TODO_DQ17 TODO_DQ18 TODO_DQ19 TODO_DQ20 TODO_DQ21 TODO_DQ22 TODO_DQ23 "
-            "TODO_DQ24 TODO_DQ25 TODO_DQ26 TODO_DQ27 TODO_DQ28 TODO_DQ29 TODO_DQ30 TODO_DQ31"),
+            "AF14 AF17 AE15 AE17 AD16 AF20 AD15 AF19 "
+            "AB15 AC14 AA18 AA14 AB16 AB14 AA17 AD14 "
+            "AC19 AD19 AD18 AA19 AC17 AA20 AC18 AB17 "
+            "Y17  V16  V17  W14  W15  W16  V19  V18"),
             IOStandard("SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
-        Subsignal("dqs_p",   Pins("TODO_DQS0_P TODO_DQS1_P TODO_DQS2_P TODO_DQS3_P"),
+        Subsignal("dqs_p",   Pins("AE18 Y15 AD20 W18"),
             IOStandard("DIFF_SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
-        Subsignal("dqs_n",   Pins("TODO_DQS0_N TODO_DQS1_N TODO_DQS2_N TODO_DQS3_N"),
+        Subsignal("dqs_n",   Pins("AF18 Y16 AE20 W19"),
             IOStandard("DIFF_SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
-        Subsignal("clk_p",   Pins("TODO_CK_P"),   IOStandard("DIFF_SSTL15")),
-        Subsignal("clk_n",   Pins("TODO_CK_N"),   IOStandard("DIFF_SSTL15")),
-        Subsignal("cke",     Pins("TODO_CKE"),    IOStandard("SSTL15")),
-        Subsignal("odt",     Pins("TODO_ODT"),    IOStandard("SSTL15")),
-        Subsignal("reset_n", Pins("TODO_RST_N"),  IOStandard("SSTL15")),
+        Subsignal("clk_p",   Pins("AC9"),        IOStandard("DIFF_SSTL15")),
+        Subsignal("clk_n",   Pins("AD9"),        IOStandard("DIFF_SSTL15")),
+        Subsignal("cke",     Pins("TODO_CKE"),   IOStandard("SSTL15")),
+        Subsignal("odt",     Pins("AF8"),        IOStandard("SSTL15")),
+        Subsignal("reset_n", Pins("TODO_RST_N"), IOStandard("SSTL15")),
         Misc("SLEW=FAST"),
     ),
 ]
