@@ -1,6 +1,6 @@
 BITSTREAM ?= build/soc_top.bit
 
-.PHONY: fw sim sim_eth sim_usb mig bit prog flash clean
+.PHONY: fw sim sim_eth sim_usb dts linux_build litex_soc mig bit prog flash clean
 
 fw:
 	@if command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then \
@@ -23,6 +23,16 @@ sim_usb:
 	mkdir -p build
 	iverilog -g2012 -DSIMULATION -o build/sim_usb.vvp rtl/usb_fs_phy.v rtl/usb_ctrl.v tb/tb_usb.v
 	vvp build/sim_usb.vvp
+
+dts:
+	mkdir -p build/linux
+	dtc -I dts -O dtb -o build/linux/xc7k325t.dtb dts/xc7k325t_riscv_linux.dts
+
+linux_build:
+	./linux/build_opensbi_linux.sh
+
+litex_soc:
+	python3 litex/xc7k325t_linux.py --build
 
 mig:
 	vivado -mode batch -source scripts/gen_mig_ip.tcl

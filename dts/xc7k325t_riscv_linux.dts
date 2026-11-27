@@ -1,0 +1,87 @@
+/dts-v1/;
+
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    compatible = "p2611002,xc7k325t-soc";
+    model = "XC7K325T-2FFG676 RISC-V Linux SoC";
+
+    chosen {
+        bootargs = "console=ttyS0,115200 earlycon=sbi root=/dev/ram0 rw init=/init";
+        stdout-path = &uart0;
+    };
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        timebase-frequency = <1000000>;
+
+        cpu0: cpu@0 {
+            device_type = "cpu";
+            compatible = "riscv";
+            reg = <0>;
+            riscv,isa = "rv32ima";
+            mmu-type = "riscv,sv32";
+            clock-frequency = <50000000>;
+
+            cpu0_intc: interrupt-controller {
+                #interrupt-cells = <1>;
+                compatible = "riscv,cpu-intc";
+                interrupt-controller;
+            };
+        };
+    };
+
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x80000000 0x40000000>; /* 1 GB DDR3L (2x MT41K256M16TW-107:P) */
+    };
+
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        compatible = "simple-bus";
+        ranges;
+
+        clint0: clint@2000000 {
+            compatible = "riscv,clint0";
+            reg = <0x02000000 0x00010000>;
+            interrupts-extended = <&cpu0_intc 3 &cpu0_intc 7>;
+        };
+
+        plic0: interrupt-controller@c000000 {
+            compatible = "riscv,plic0";
+            #interrupt-cells = <1>;
+            interrupt-controller;
+            reg = <0x0c000000 0x04000000>;
+            interrupts-extended = <&cpu0_intc 11 &cpu0_intc 9>;
+            riscv,ndev = <4>;
+        };
+
+        uart0: serial@10000000 {
+            compatible = "ns16550a";
+            reg = <0x10000000 0x100>;
+            clock-frequency = <50000000>;
+            current-speed = <115200>;
+            interrupt-parent = <&plic0>;
+            interrupts = <1>;
+            reg-shift = <2>;
+        };
+
+        eth0: ethernet@10001000 {
+            compatible = "p2611002,rgmii-mac";
+            reg = <0x10001000 0x1000>;
+            interrupt-parent = <&plic0>;
+            interrupts = <2>;
+            phy-mode = "rgmii-id";
+            local-mac-address = [02 26 11 00 02 01];
+        };
+
+        usb0: usb@10002000 {
+            compatible = "p2611002,usb-fs";
+            reg = <0x10002000 0x1000>;
+            interrupt-parent = <&plic0>;
+            interrupts = <3>;
+        };
+    };
+};
