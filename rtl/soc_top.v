@@ -1,13 +1,14 @@
-// Top-level RV32I SoC with DDR3L (MIG 7-Series Native UI) & Gigabit Ethernet (RGMII)
+// Top-level RV32I SoC with DDR3L (MIG 7-Series Native UI), Gigabit Ethernet (RGMII), & USB 1.1 FS
 // Target: Xilinx Kintex-7 XC7K325T-2FFG676
 //
 // Memory Map:
 //   0x0000_0000 - 0x0000_FFFF : 64 KB Block RAM (Boot Code & Stack)
 //   0x1000_0000               : UART_DATA   (W: TX byte, R: [7:0] RX byte, [8] RX valid)
 //   0x1000_0004               : UART_STATUS (R: [0] TX busy, [1] RX valid)
-//   0x1000_0010               : GPIO_LED    (R/W: [3:0] LEDs)
+//   0x1000_0010               : GPIO_LED    (R/W: [2:0] Onboard LEDs B26/C26/D26)
 //   0x1000_0020               : DDR3_STATUS (R: [0] init_calib_complete)
 //   0x1000_1000 - 0x1000_1FFF : ETH_MAC     (Control, Status, MDIO, 2KB TX/RX Buffers)
+//   0x1000_2000 - 0x1000_2FFF : USB_CTRL    (Control, Status, 256B TX/RX Buffers)
 //   0x8000_0000 - 0xBFFF_FFFF : 1 GB DDR3L  (2x MT41K256M16TW-107:P via MIG)
 `timescale 1ns / 1ps
 
@@ -23,8 +24,8 @@ module soc_top #(
     input  wire        uart_rx,
     output wire        uart_tx,
 
-    // GPIO LEDs
-    output reg  [3:0]  led,
+    // Onboard LEDs (B26, C26, D26)
+    output reg  [2:0]  led,
 
     // Gigabit Ethernet RGMII PHY
     output wire        eth_txc,
@@ -35,7 +36,12 @@ module soc_top #(
     input  wire [3:0]  eth_rxd,
     output wire        eth_rst_n,
     output wire        eth_mdc,
-    inout  wire        eth_mdio
+    inout  wire        eth_mdio,
+
+    // USB 1.1 Full-Speed Soft-PHY
+    inout  wire        usb_dp,
+    inout  wire        usb_dm,
+    output wire        usb_pullup
 
 `ifdef USE_MIG_IP
     ,
@@ -58,12 +64,12 @@ module soc_top #(
 `endif
 );
 
-    // Clocks & Reset
-    wire clk_sys, clk_125m, clk_125m_90, clk_200m, pll_locked;
+    wire clk_sys, clk_48m, clk_125m, clk_125m_90, clk_200m, pll_locked;
     clk_gen u_clk_gen (
         .clk_50m     (clk_50m),
         .rst_n       (rst_n),
         .clk_sys     (clk_sys),
+        .clk_48m     (clk_48m),
         .clk_125m    (clk_125m),
         .clk_125m_90 (clk_125m_90),
         .clk_200m    (clk_200m),
@@ -95,7 +101,8 @@ module soc_top #(
     wire sel_bram = (mem_addr[31:16] == 16'h0000);
     wire sel_sys  = (mem_addr[31:12] == 20'h10000);
     wire sel_eth  = (mem_addr[31:12] == 20'h10001);
-    wire sel_ddr3 = (mem_addr[31:30] == 2'b10); // 0x8000_0000 - 0xBFFF_FFFF
+    wire sel_usb  = (mem_addr[31:12] == 20'h10002);
+    wire sel_ddr3 = (mem_addr[31:30] == 2'b10);
 
     // -------------------------------------------------------------------------
     // 64 KB Boot/System BRAM
@@ -161,7 +168,7 @@ module soc_top #(
             uart_tx_start <= 1'b0;
             uart_tx_data  <= 8'd0;
             uart_rx_clear <= 1'b0;
-            led           <= 4'b0001;
+            led           <= 3'b001;
         end else begin
             uart_tx_start <= 1'b0;
             uart_rx_clear <= 1'b0;
@@ -182,8 +189,8 @@ module soc_top #(
                     8'h04: sys_rdata <= {30'd0, uart_rx_valid, uart_tx_busy};
                     8'h10: begin
                         if (|mem_wstrb)
-                            led <= mem_wdata[3:0];
-                        sys_rdata <= {28'd0, led};
+                            led <= mem_wdata[2:0];
+                        sys_rdata <= {29'd0, led};
                     end
                     8'h20: sys_rdata <= {31'd0, ddr3_calib_done};
                     default: sys_rdata <= 32'd0;
@@ -239,6 +246,27 @@ module soc_top #(
         .eth_rst_n   (eth_rst_n),
         .eth_mdc     (eth_mdc),
         .eth_mdio    (eth_mdio)
+    );
+
+    // -------------------------------------------------------------------------
+    // USB 1.1 Full-Speed Controller
+    // -------------------------------------------------------------------------
+    wire [31:0] usb_rdata;
+    wire        usb_ready;
+
+    usb_ctrl u_usb_ctrl (
+        .clk_sys    (clk_sys),
+        .rst_sys_n  (sys_rst_n),
+        .clk_48m    (clk_48m),
+        .mmio_req   (sel_usb && bus_req),
+        .mmio_addr  (mem_addr[11:0]),
+        .mmio_wdata (mem_wdata),
+        .mmio_wstrb (mem_wstrb),
+        .mmio_rdata (usb_rdata),
+        .mmio_ready (usb_ready),
+        .usb_dp     (usb_dp),
+        .usb_dm     (usb_dm),
+        .usb_pullup (usb_pullup)
     );
 
     // -------------------------------------------------------------------------
@@ -372,6 +400,9 @@ module soc_top #(
         end else if (sel_eth) begin
             mem_rdata = eth_rdata;
             mem_ready = eth_ready;
+        end else if (sel_usb) begin
+            mem_rdata = usb_rdata;
+            mem_ready = usb_ready;
         end else if (sel_ddr3) begin
             mem_rdata = ddr3_rdata;
             mem_ready = ddr3_ready;

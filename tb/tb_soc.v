@@ -5,15 +5,16 @@ module tb_soc;
     reg  rst_n   = 1'b0;
     reg  uart_rx = 1'b1;
     wire uart_tx;
-    wire [3:0] led;
+    wire [2:0] led;
 
     wire       eth_txc, eth_tx_ctl, eth_rst_n, eth_mdc;
     wire [3:0] eth_txd;
     tri        eth_mdio;
+    tri        usb_dp, usb_dm;
+    wire       usb_pullup;
 
     always #10 clk_50m = ~clk_50m;
 
-    // RGMII external loopback
     soc_top #(
         .CLK_FREQ  (50_000_000),
         .BAUD_RATE (115200),
@@ -32,7 +33,10 @@ module tb_soc;
         .eth_rxd    (eth_txd),
         .eth_rst_n  (eth_rst_n),
         .eth_mdc    (eth_mdc),
-        .eth_mdio   (eth_mdio)
+        .eth_mdio   (eth_mdio),
+        .usb_dp     (usb_dp),
+        .usb_dm     (usb_dm),
+        .usb_pullup (usb_pullup)
     );
 
     localparam integer BIT_NS = 1_000_000_000 / 115200;
@@ -43,7 +47,7 @@ module tb_soc;
         #200;
         rst_n = 1'b1;
         #2_500_000;
-        $display("\n[TB] LED=0x%h, DDR3_calib=%b, simulation finished.", led, dut.ddr3_calib_done);
+        $display("\n[TB] LED=0x%h, DDR3_calib=%b, USB_pullup=%b, simulation finished.", led, dut.ddr3_calib_done, usb_pullup);
         $finish;
     end
 

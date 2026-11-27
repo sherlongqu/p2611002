@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "ddr3_test.h"
 #include "eth_driver.h"
+#include "usb_driver.h"
 
 #define UART_DATA   (*(volatile uint32_t *)0x10000000u)
 #define UART_STATUS (*(volatile uint32_t *)0x10000004u)
@@ -33,14 +34,18 @@ int main(void) {
     eth_init(1u);
     uart_puts("ETH RGMII MAC Initialized (192.168.1.100)\r\n");
 
+    usb_init();
+    uart_puts("USB 1.1 Full-Speed Controller Initialized\r\n");
+
     uint32_t tick = 0;
     uint32_t led  = 1u;
     while (1) {
         eth_poll_and_reply(local_mac, local_ip);
+        usb_poll();
         if (++tick >= 200000u) {
             tick = 0;
             GPIO_LED = led;
-            led = (led == 0x8u) ? 0x1u : (led << 1);
+            led = (led == 0x4u) ? 0x1u : (led << 1);
         }
     }
     return 0;
