@@ -8,7 +8,13 @@ file mkdir $out_dir
 read_verilog [glob rtl/*.v]
 read_xdc constraints/xc7k325t_core.xdc
 
-synth_design -top $top -part $part
+set synth_args [list -top $top -part $part]
+if {[file exists "build/ip/mig_7series_0/mig_7series_0.xci"]} {
+    read_ip build/ip/mig_7series_0/mig_7series_0.xci
+    lappend synth_args -verilog_define USE_MIG_IP=1
+}
+
+eval synth_design $synth_args
 opt_design
 place_design
 route_design
