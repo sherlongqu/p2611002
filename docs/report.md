@@ -79,5 +79,5 @@ The 5-stage build script produces all boot artifacts in `build/linux/`:
 
 ## 6. Remaining Hardware Pin Assignments Before Board Boot
 
-1. **Bank 32/33 DDR3L Pins**: Replace `TODO_*` placeholders in `litex/xc7k325t_linux.py` (`_io["ddram"]`) with the exact Bank 32/33 pin names from the core board schematic (or place `mig_7series_0.xci` in `build/ip/mig_7series_0/` for the bare-metal `rtl/` track).
+1. **Bank 32/33 DDR3L Pins (Completed in LiteX)**: All 71 DDR3L pins are populated in `litex/xc7k325t_linux.py` (`_io["ddram"]`). (For the bare-metal `rtl/` track, place `mig_7series_0.xci` in `build/ip/mig_7series_0/`.)
 2. **Carrier Board Pins**: Update `serial` (`tx`/`rx`) in `litex/xc7k325t_linux.py` and `uart_*`/`eth_*`/`usb_*` in `constraints/xc7k325t_core.xdc` to match the `FPC1`/`FPC2` carrier board schematic.

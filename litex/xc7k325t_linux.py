@@ -34,17 +34,17 @@ _io = [
         IOStandard("LVCMOS33"),
     ),
 
-    # Bank 32 (DQ/DQS/DM) populated from core board schematic; confirm remaining Bank 33 TODO_* pins
+    # Complete DDR3L pins (Bank 32 DQ/DQS/DM + Bank 33 ADDR/BA/CTRL) verified from schematic
     ("ddram", 0,
         Subsignal("a", Pins(
-            "AE12 TODO_A1 TODO_A2 AF12 TODO_A4 W10 W9 TODO_A7 "
-            "Y8 TODO_A9 Y7 Y10 TODO_A12 TODO_A13 Y11"),
+            "AC9 AA7 AC8 AD9 W8 AF8 V8 AD8 "
+            "V7  AA8 W9  Y7  W10 AB7 Y8"),
             IOStandard("SSTL15")),
-        Subsignal("ba",      Pins("V8 TODO_BA1 AE13"), IOStandard("SSTL15")),
-        Subsignal("ras_n",   Pins("TODO_RAS_N"), IOStandard("SSTL15")),
-        Subsignal("cas_n",   Pins("AE8"),        IOStandard("SSTL15")),
-        Subsignal("we_n",    Pins("V7"),         IOStandard("SSTL15")),
-        Subsignal("cs_n",    Pins("AF13"),       IOStandard("SSTL15")),
+        Subsignal("ba",      Pins("AF9 V9 AA10"), IOStandard("SSTL15")),
+        Subsignal("ras_n",   Pins("Y11"),  IOStandard("SSTL15")),
+        Subsignal("cas_n",   Pins("AB11"), IOStandard("SSTL15")),
+        Subsignal("we_n",    Pins("AF10"), IOStandard("SSTL15")),
+        Subsignal("cs_n",    Pins("AB10"), IOStandard("SSTL15")),
         Subsignal("dm",      Pins("AF15 AA15 AB19 V14"), IOStandard("SSTL15")),
         Subsignal("dq",      Pins(
             "AF14 AF17 AE15 AE17 AD16 AF20 AD15 AF19 "
@@ -56,11 +56,11 @@ _io = [
             IOStandard("DIFF_SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
         Subsignal("dqs_n",   Pins("AF18 Y16 AE20 W19"),
             IOStandard("DIFF_SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
-        Subsignal("clk_p",   Pins("AC9"),        IOStandard("DIFF_SSTL15")),
-        Subsignal("clk_n",   Pins("AD9"),        IOStandard("DIFF_SSTL15")),
-        Subsignal("cke",     Pins("TODO_CKE"),   IOStandard("SSTL15")),
-        Subsignal("odt",     Pins("AF8"),        IOStandard("SSTL15")),
-        Subsignal("reset_n", Pins("TODO_RST_N"), IOStandard("SSTL15")),
+        Subsignal("clk_p",   Pins("AA9"), IOStandard("DIFF_SSTL15")),
+        Subsignal("clk_n",   Pins("AB9"), IOStandard("DIFF_SSTL15")),
+        Subsignal("cke",     Pins("Y10"),  IOStandard("SSTL15")),
+        Subsignal("odt",     Pins("AC11"), IOStandard("SSTL15")),
+        Subsignal("reset_n", Pins("AF7"),  IOStandard("SSTL15")),
         Misc("SLEW=FAST"),
     ),
 ]
