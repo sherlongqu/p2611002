@@ -1,14 +1,14 @@
-# Kintex-7 XC7K325T Core Board: Hardware Bring-Up, SoC Architecture & Debugging Report
+# Kintex-7 XC7K325T Core Board: Hardware Bring-Up, SoC Architecture & RISC-V Linux Report
 
 **Date:** November 28, 2026  
 **Target Device:** Xilinx Kintex-7 `XC7K325T-2FFG676`  
-**Status:** JTAG Programming Pipeline Verified; Full RV32I + DDR3L + RGMII Ethernet + USB 1.1 FS RTL & Drivers Implemented
+**Status:** JTAG Pipeline Verified; Full Bare-Metal SoC + RISC-V Linux (`RV32IMA` + `Sv32` MMU) Stack Implemented
 
 ---
 
 ## 1. Executive Summary
 
-This report documents the hardware bring-up, JTAG/UART programming infrastructure, and RTL/firmware architecture for a **Xilinx Kintex-7 XC7K325T-2FFG676** FPGA core board. A **Raspberry Pi 4B (4GB RAM, `aarch64`)** acts as the local hardware-lab host via a **WCH CH347** USB-to-UART+JTAG adapter, handling JTAG bitstream/Flash programming, serial console monitoring, and pre-synthesis RTL simulation, while an `x86_64` workstation handles Vivado synthesis, place-and-route, and MIG IP generation.
+This report documents the hardware bring-up, JTAG/UART programming infrastructure, and RTL/firmware/Linux software stack for a **Xilinx Kintex-7 XC7K325T-2FFG676** FPGA core board. A **Raspberry Pi 4B (4GB RAM, `aarch64`)** acts as the local hardware-lab host via a **WCH CH347** USB-to-UART+JTAG adapter, handling JTAG bitstream/Flash programming, serial console monitoring, OpenSBI/DTB compilation, and pre-synthesis RTL simulation, while an `x86_64` workstation handles Vivado synthesis, place-and-route, and MIG IP generation.
 
 ---
 
@@ -68,11 +68,13 @@ openFPGALoader -c ch347_jtag -f --fpga-part xc7k325tffg676 build/soc_top.bit
 
 ## 4. SoC Architecture & Memory Map
 
-The top-level design (`rtl/soc_top.v`) integrates a 32-bit RV32I softcore with boot BRAM, UART, LED GPIO, DDR3L MIG bridge, Gigabit Ethernet MAC, and USB 1.1 Full-Speed controller:
+The top-level design (`rtl/soc_top.v`) integrates a 32-bit RV32I softcore with boot BRAM, UART, LED GPIO, DDR3L MIG bridge, Gigabit Ethernet MAC, USB 1.1 Full-Speed controller, and standard RISC-V interrupt peripherals (`CLINT` & `PLIC`):
 
 | Address Range | Size | Peripheral / Memory | Description |
 | :--- | :--- | :--- | :--- |
 | `0x0000_0000 – 0x0000_FFFF` | 64 KB | Block RAM (`bram.v`) | Boot code, `.rodata`, `.data`, `.bss`, and stack |
+| `0x0200_0000 – 0x0200_FFFF` | 64 KB | `CLINT` (`clint.v`) | `msip`, 64-bit `mtime`/`mtimecmp` (1 MHz tick) |
+| `0x0C00_0000 – 0x0FFF_FFFF` | 64 MB | `PLIC` (`plic.v`) | External IRQ priorities, enable, threshold, claim/complete |
 | `0x1000_0000` | 4 B | `UART_DATA` | Write: TX byte `[7:0]`; Read: RX byte `[7:0]` + valid `[8]` |
 | `0x1000_0004` | 4 B | `UART_STATUS` | Read: `[0]` TX busy, `[1]` RX valid |
 | `0x1000_0010` | 4 B | `GPIO_LED` | Read/Write: `[2:0]` onboard LEDs (`B26`, `C26`, `D26`) |
@@ -90,9 +92,10 @@ Driven by the 50 MHz `G22` oscillator:
 - **`MMCME2_ADV`** (VCO = 1000 MHz): generates `50 MHz` (`clk_sys`), `125 MHz` (`clk_125m`), `125 MHz @ 90°` (`clk_125m_90` for center-aligned RGMII TXC), and `200 MHz` (`clk_200m` for MIG `sys_clk_i`).
 - **`PLLE2_ADV`** (VCO = 1200 MHz): generates exact **`48.000 MHz`** (`clk_48m`) for USB 1.1 Full-Speed 4× oversampling.
 
-### 5.2 RV32I Softcore (`rtl/rv32i_core.v`)
-- 4-state multi-cycle FSM (`S_FETCH`, `S_EXEC`, `S_MEM_WAIT`, `S_TRAP`) supporting all 37 base RV32I instructions (`LUI`, `AUIPC`, `JAL`, `JALR`, `BRANCH`, `LOAD`/`STORE` byte/half/word, `OP-IMM`, `OP`, `FENCE`, `ECALL`/`EBREAK`).
-- Uniform synchronous memory/MMIO handshake (`mem_ready`) supporting both 1-cycle BRAM and multi-cycle CDC peripherals.
+### 5.2 RV32I Softcore, CLINT & PLIC (`rtl/rv32i_core.v`, `rtl/clint.v`, `rtl/plic.v`)
+- **CPU**: 4-state multi-cycle FSM (`S_FETCH`, `S_EXEC`, `S_MEM_WAIT`, `S_TRAP`) supporting all 37 base RV32I instructions with uniform `mem_ready` bus handshaking.
+- **CLINT (`0x0200_0000`)**: Implements `msip` (`0x0000`), `mtimecmp` (`0x4000`/`0x4004`), and `mtime` (`0xBFF8`/`0xBFFC`) at 1 MHz timebase.
+- **PLIC (`0x0C00_0000`)**: Supports 4 external interrupt sources (UART, Ethernet, USB, Reserved) with priority, enable, threshold, and claim/complete registers.
 
 ### 5.3 DDR3L MIG Native UI Bridge (`rtl/ddr3_mig_bridge.v`, `rtl/mig_native_sim.v`)
 - Bridges 32-bit CPU reads/writes to the **256-bit Xilinx MIG 7-Series Native UI** (`app_addr[28:0]`, `app_cmd[2:0]`, `app_wdf_data[255:0]`, `app_wdf_mask[31:0]`, `app_rd_data[255:0]`).
@@ -103,54 +106,59 @@ Driven by the 50 MHz `G22` oscillator:
 - **Physical Interface (`eth_rgmii_if.v`)**: Uses Kintex-7 `ODDR` and `IDDR` primitives for 125 MHz DDR RGMII TX/RX.
 - **MAC Engine (`eth_mac.v`) & CRC-32 (`eth_crc32.v`)**: Dual-clock TX/RX state machines with 2 KB packet buffers, automatic 7-byte preamble + SFD (`0xD5`), minimum 60-byte padding, IEEE 802.3 CRC-32 (`0xEDB88320`, magic residue `0x2144DF1C`), and 12-byte IFG.
 - **MDIO (`eth_mdio.v`)**: Clause 22 MDIO master (`2.5 MHz` `MDC`) for PHY reset/configuration.
-- **MMIO Register Map (`0x1000_1000`)**: `0x000` `ETH_CTRL`, `0x004` `ETH_STATUS`, `0x008` `ETH_TX_LEN`, `0x00C` `ETH_RX_LEN`, `0x010` `ETH_MDIO_CTRL`, `0x014` `ETH_MDIO_DATA`, `0x800–0xFFF` TX/RX buffer window.
 - **Firmware (`fw/eth_driver.c`)**: PHY MDIO init, raw frame TX/RX, and lightweight ARP + ICMP Echo (Ping) responder.
 
 ### 5.5 USB 1.1 Full-Speed Controller (`rtl/usb_*.v`, `fw/usb_driver.c`)
 - **Soft-PHY (`usb_fs_phy.v`)**: 48 MHz 4×-oversampling DPLL, NRZI encoding/decoding, bit-stuffing/unstuffing, SYNC (`0x80`) and EOP (`SE0`) handling over tristate `usb_dp`/`usb_dm`.
 - **Controller (`usb_ctrl.v`)**: CDC between `clk_sys` and `clk_48m`, 256 B TX/RX packet buffers, and D+ pull-up control (`usb_pullup`).
-- **MMIO Register Map (`0x1000_2000`)**: `0x000` `USB_CTRL`, `0x004` `USB_STATUS`, `0x008` `USB_TX_LEN`, `0x00C` `USB_RX_LEN`, `0x010` `USB_DEV_ADDR`, `0x800–0x8FF` TX/RX buffer window.
 - **Firmware (`fw/usb_driver.c`)**: Device-side EP0 control transfer stack (`SETUP`, `GET_DESCRIPTOR`, `SET_ADDRESS`, `SET_CONFIGURATION`, `ACK`/`NAK`).
 
 ---
 
-## 6. Repository Structure & Build Workflow
+## 6. RISC-V Linux Bring-Up Stack (`litex/`, `dts/`, `linux/`)
+
+To boot standard **RISC-V Linux** (`RV32IMA` + `Sv32` MMU), the repository includes:
+- **`litex/xc7k325t_linux.py`**: LiteX SoC target configured for `xc7k325t-ffg676-2` using **VexRiscv-SMP (`linux` variant)** with `G22` 50 MHz clock, `E21` reset, and `B26`/`C26`/`D26` LEDs.
+- **`dts/xc7k325t_riscv_linux.dts`**: Linux Device Tree defining `rv32ima` CPU, `mmu-type = "riscv,sv32"`, `1 GB` DDR3L (`0x80000000`), `CLINT`, `PLIC`, `UART`, `Ethernet`, and `USB`.
+- **`linux/build_opensbi_linux.sh`**: Compiles `xc7k325t.dtb` via `dtc` and builds **OpenSBI (`RV32IMA` generic `fw_jump.bin`)**.
+- **`linux/qemu_test.sh`**: Runs `qemu-system-riscv32` for pre-hardware kernel & initramfs verification.
+
+---
+
+## 7. Repository Structure & Build Workflow
 
 ```text
 p2611002/
-├── Makefile                    # Unified targets: fw, sim, sim_eth, sim_usb, mig, bit, prog, flash
+├── Makefile                    # Targets: fw, sim, sim_eth, sim_usb, dts, linux_build, litex_soc, mig, bit, prog, flash
 ├── constraints/
 │   └── xc7k325t_core.xdc       # Bank 14 pins bound; carrier & MIG placeholders documented
 ├── docs/
 │   ├── environment-setup.md    # Host & JTAG toolchain guide
+│   ├── riscv-linux-guide.md    # RISC-V Linux bring-up guide
 │   └── report.md               # This technical report
+├── dts/
+│   └── xc7k325t_riscv_linux.dts
 ├── fw/
-│   ├── start.S, linker.ld      # RV32I bare-metal startup & 64 KB BRAM linker script
-│   ├── main.c                  # Boot sequence (DDR3 self-test, ETH Ping, USB EP0, LED heartbeat)
-│   ├── ddr3_test.{c,h}         # DDR3L calibration & memory pattern test
-│   ├── eth_driver.{c,h}        # RGMII MAC, MDIO, ARP & ICMP Ping driver
-│   ├── usb_driver.{c,h}        # USB 1.1 FS device enumeration driver
-│   ├── gen_hex.py              # Zero-dependency RV32I firmware.hex generator
-│   └── Makefile                # Cross-compile flow (riscv64-unknown-elf-gcc)
+│   ├── start.S, linker.ld, main.c, ddr3_test.{c,h}, eth_driver.{c,h}, usb_driver.{c,h}, gen_hex.py, Makefile
+├── linux/
+│   ├── build_opensbi_linux.sh
+│   └── qemu_test.sh
+├── litex/
+│   └── xc7k325t_linux.py
 ├── rtl/
-│   ├── clk_gen.v               # MMCM + PLL clock generator
-│   ├── rv32i_core.v, bram.v    # RV32I CPU & 64 KB Block RAM
-│   ├── uart_tx.v, uart_rx.v    # 115200 bps 8N1 UART
-│   ├── ddr3_mig_bridge.v       # CPU <-> MIG Native UI CDC bridge
-│   ├── mig_native_sim.v        # Behavioral MIG model for simulation
+│   ├── clk_gen.v, rv32i_core.v, bram.v, uart_tx.v, uart_rx.v, clint.v, plic.v
+│   ├── ddr3_mig_bridge.v, mig_native_sim.v
 │   ├── eth_mac.v, eth_rgmii_if.v, eth_crc32.v, eth_mdio.v
 │   ├── usb_ctrl.v, usb_fs_phy.v
-│   └── soc_top.v               # Top-level SoC integration
+│   └── soc_top.v
 ├── scripts/
-│   ├── gen_mig_ip.tcl          # Vivado MIG 7-Series IP generator
-│   └── build_vivado.tcl        # Non-project Vivado batch synthesis & bitstream script
+│   ├── gen_mig_ip.tcl
+│   └── build_vivado.tcl
 └── tb/
-    ├── tb_soc.v                # Full SoC simulation (UART monitor + MIG sim + RGMII loopback)
-    ├── tb_eth_mac.v            # Standalone Ethernet MAC RGMII loopback testbench
-    └── tb_usb.v                # Standalone USB 1.1 FS controller testbench
+    ├── tb_soc.v, tb_eth_mac.v, tb_usb.v
 ```
 
 ### Next Steps for On-Board Deployment
-1. **Carrier Board Pinout**: Fill in the `FPC1`/`FPC2` pin assignments in `constraints/xc7k325t_core.xdc` for `uart_*`, `eth_*`, and `usb_*` according to the carrier board schematic.
-2. **MIG IP Integration**: Place the board-verified `mig_7series_0.xci` into `build/ip/mig_7series_0/` so `scripts/build_vivado.tcl` automatically enables `USE_MIG_IP=1`.
-3. **XVC Live Debug**: Deploy `xvcd-ch347` to expose an XVC server for remote Vivado Hardware Manager and ILA waveform capture.
+1. **Carrier Board Pinout**: Fill in `FPC1`/`FPC2` pin assignments in `constraints/xc7k325t_core.xdc` and `litex/xc7k325t_linux.py` for `uart_*`, `eth_*`, and `usb_*`.
+2. **MIG IP Integration**: Place the board-verified `mig_7series_0.xci` into `build/ip/mig_7series_0/` so `scripts/build_vivado.tcl` enables `USE_MIG_IP=1`.
+3. **Linux Kernel & Bitstream**: Run `make linux_build` and `python3 litex/xc7k325t_linux.py --build`, then flash with `make prog` and open `/dev/ttyACM0` (`115200`).
