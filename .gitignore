@@ -1,0 +1,40 @@
+# Build & Synthesis outputs
+build/
+obj_dir/
+.Xil/
+*.bit
+*.bin
+*.mcs
+*.ltx
+*.dcp
+*.rpt
+*.jou
+*.log
+*.str
+
+# Simulation waveforms
+*.vcd
+*.fst
+*.ghw
+
+# C / RISC-V firmware
+*.o
+*.a
+*.elf
+*.map
+*.lst
+*.hex
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor / OS
+.DS_Store
+*.swp
+*~
+
+# Vendored source trees (nested git clones, not part of this repo)
+src/
+docs/status.md
