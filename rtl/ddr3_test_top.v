@@ -1,6 +1,10 @@
-// DDR3 bring-up top: 50 MHz board clock -> 200 MHz -> MIG -> vendor RW test.
-// LEDs: led[0]=~init_calib_complete, led[1]=error_flag, led[2]=vendor test result.
-// Note: MIG sys_rst is ACTIVE HIGH, so it is driven with ~rst_n.
+// DDR3 bring-up top: 50 MHz board clock -> MMCM -> 500 MHz -> MIG -> vendor RW test.
+// The regenerated MIG asks for sys_clk_i = 500 MHz (mig_a.prj: InputClkFreq 500),
+// i.e. its internal MMCM runs x4 /2 -> 1 GHz VCO -> 500 MHz PHY + 125 MHz controller.
+//
+// LEDs: led[0]=~mmcm_locked, led[1]=~init_calib_complete, led[2]=error_flag
+//       (all active-high: LED on = mmcm unlocked / DDR3 not calibrated / R/W mismatch)
+// Note: MIG sys_rst is ACTIVE HIGH -> driven with ~rst_n.
 `timescale 1ns / 1ps
 
 module ddr3_test_top (
@@ -24,18 +28,30 @@ module ddr3_test_top (
     output wire [0:0]  ddr3_odt
 );
 
-    wire clk_sys, clk_48m, clk_125m, clk_125m_90, clk_200m, locked;
-    clk_gen u_clk_gen (
-        .clk_50m    (clk_50m),
-        .rst_n      (rst_n),
-        .clk_sys    (clk_sys),
-        .clk_48m    (clk_48m),
-        .clk_125m   (clk_125m),
-        .clk_125m_90(clk_125m_90),
-        .clk_200m   (clk_200m),
-        .locked     (locked)
+    // ---------------------------------------------------------------- clocks
+    wire clk_500m;
+    wire mmcm_fb;
+    wire mmcm_locked;
+
+    MMCME2_BASE #(
+        .BANDWIDTH          ("OPTIMIZED"),
+        .CLKIN1_PERIOD      (20.0),     // 50 MHz
+        .DIVCLK_DIVIDE      (1),
+        .CLKFBOUT_MULT_F    (20.0),     // VCO = 1000 MHz
+        .CLKOUT0_DIVIDE_F   (2.0),      // 500 MHz
+        .CLKOUT0_DUTY_CYCLE (0.5),
+        .STARTUP_WAIT       ("FALSE")
+    ) u_mmcm_500m (
+        .CLKOUT0  (clk_500m),
+        .CLKFBOUT (mmcm_fb),
+        .CLKFBIN  (mmcm_fb),
+        .CLKIN1   (clk_50m),
+        .PWRDWN   (1'b0),
+        .RST      (~rst_n),
+        .LOCKED   (mmcm_locked)
     );
 
+    // ------------------------------------------------------------------ MIG
     wire          ui_clk, ui_clk_sync_rst, init_calib_complete;
     wire [28:0]   app_addr;
     wire [2:0]    app_cmd;
@@ -48,6 +64,7 @@ module ddr3_test_top (
     wire [25:0]   rd_addr_cnt, wr_addr_cnt, rd_cnt;
     wire          error_flag, test_led;
 
+    // vendor read/write self test (runs on ui_clk = 125 MHz)
     ddr3_rw u_ddr3_rw (
         .ui_clk              (ui_clk),
         .ui_clk_sync_rst     (ui_clk_sync_rst),
@@ -107,12 +124,12 @@ module ddr3_test_top (
         .ui_clk              (ui_clk),
         .ui_clk_sync_rst     (ui_clk_sync_rst),
         .app_wdf_mask        (32'd0),
-        .sys_clk_i           (clk_200m),
+        .sys_clk_i           (clk_500m),
         .sys_rst             (~rst_n)
     );
 
-    assign led[0] = ~init_calib_complete;  // D26: on = DDR3 not calibrated yet
-    assign led[1] = error_flag;            // C26: on = read/write mismatch
-    assign led[2] = test_led;              // B26: vendor test result indicator
+    assign led[0] = ~mmcm_locked;          // D26
+    assign led[1] = ~init_calib_complete;  // C26
+    assign led[2] = test_led;                // B26
 
 endmodule

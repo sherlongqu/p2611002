@@ -158,27 +158,7 @@ assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
           end
        end
  end
- 
- 
-ila_0 uila_0 (
-	.clk(ui_clk), // input wire clk
 
-
-	.probe0({
-	app_wdf_wren,
-	app_wdf_data,
-	app_rd_data_valid,
-	app_rd_data,      
-		
-    error_flag,
-	error,
-	rd_cnt
-	
-	
-	
-	
-	}) // input wire [799:0] probe0
-);
  
  
  
