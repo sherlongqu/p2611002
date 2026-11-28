@@ -84,3 +84,57 @@ set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets clk_50m_IBUF]
 - `rtl/vendor/ddr3_rw.v` 原文件末尾例化了一个 800 位探针的 `ila_0`，因授权原因已移除；厂商原工程依赖它做波形观测。
 - VCCAUX_IO：生成结果 `mig_a.prj` 写 `2.0V`，Summary 页显示 `1.8V`。若校准失败，这一项是第一个要复核的硬件电压假设。
 - 无 ILA ⇒ 无法读回 `init_calib_complete`/`error_flag` 的实时状态；如需程序化观测，可后续用 `BSCANE2` 做一个用户指令状态寄存器，经 XVC 读出。
+
+## BSCANE2 状态寄存器（替代 ILA，已上板验证）
+
+BASIC 授权不允许 `create_debug_core`，因此用 ~40 行 user logic 在 `ddr3_test_top.v` 里挂了一个 `BSCANE2`（`JTAG_CHAIN(1)` = USER1，IR 0x02），把内部状态做成 32 位可移位寄存器。
+
+读取方式：不需要 Vivado，用 `bscan_status.py` 经 XVC 直接读：
+
+```
+TAP reset -> IR=0x02 -> DR shift 32 -> 解码
+```
+
+位定义：
+
+| bit | 含义 |
+| --- | --- |
+| 0 | init_calib_complete |
+| 1 | error_flag（读写不一致） |
+| 2 | test_led（厂商通过指示） |
+| 3 | mmcm_locked |
+| 4 | ui_clk_sync_rst |
+| 5 | app_rdy |
+| 6 | app_wdf_rdy |
+| 9:8 | 读写状态 |
+| 17:10 | rd_cnt[7:0] |
+| 25:18 | wr_addr_cnt[7:0] |
+| 31:28 | magic = 0x1 |
+
+首次上板读数（2026-11-29 01:00）：
+
+```
+raw 0x1000004C
+init_calib_complete = 0    <-- DDR3 未校准
+mmcm_locked         = 1    <-- 500 MHz 时钟正常
+ui_clk_sync_rst     = 0    <-- 控制器已出复位
+app_rdy             = 0    <-- 控制器不接收命令
+```
+
+结论：时钟链路正常，失败点在 DDR3 PHY 校准阶段。
+
+## TCK 与 Vivado 的兼容性（实测）
+
+- 我们自己的短事务（IDCODE/BSCAN 读）在 **15 MHz** 下正常；
+- 但 Vivado hw_server 在这块板 15 MHz 下扫描不到器件（`No devices detected`），日志显示它请求 10 MHz、被就近取整到 15 MHz；
+- 因此 systemd 单元保持 **`-s 3750000`**（Vivado 烧写用），需要高速读寄存器时再临时调。
+
+## 当前待查：VCCAUX_IO / DCI
+
+生成约束 `mig_7series_0.xdc` 里 71 个 DDR3 引脚全部 `VCCAUX_IO HIGH`（2.0 V，继承自厂商 `mig_a.prj` 的 `<VccAuxIO>2.0V`），而同一份配置在 GUI Summary 里显示 `VCC_AUX IO : 1.8V` —— 两个值互相矛盾，且 DCI 端接要求 VCCAUX_IO=2.0V。
+
+若核心板实际供 1.8 V，则 DCI/VREF 基准错误，可解释校准不完成。下一步：
+
+1. 确认核心板 VCCAUX_IO 实测电压（原理图或万用表量 VCCAUX_IO 引脚）；
+2. 1.8 V → 重生成 MIG（VCCAUX_IO=1.8V、关 DCI），或直接改 mig_7series_0.xdc 把 VCCAUX_IO HIGH 改 NORMAL 并把 SSTL15_T_DCI 改 SSTL15 做快速对照实验；
+3. 2.0 V → 说明 DCI 配置没问题，转而核对 DDR3 引脚是否与 K70T 参考板一致（本仓库引脚来自 K70T 的 K7_DDR3.ucf），以及 500 MHz 输入经 fabric MMCM 级联的时钟质量。

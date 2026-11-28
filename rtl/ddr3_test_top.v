@@ -128,6 +128,63 @@ module ddr3_test_top (
         .sys_rst             (~rst_n)
     );
 
+    // ------------------------------------------------- JTAG status register
+    // USER1 (IR 0x02) exposes a 32-bit status word that can be shifted out
+    // through the same XVC cable. This replaces a Vivado ILA (create_debug_core
+    // is not covered by the BASIC licence) with ~40 lines of user logic.
+    //
+    //   [0]     init_calib_complete
+    //   [1]     error_flag          (vendor R/W mismatch)
+    //   [2]     test_led            (vendor pass indicator, toggles)
+    //   [3]     mmcm_locked
+    //   [4]     ui_clk_sync_rst
+    //   [5]     app_rdy
+    //   [6]     app_wdf_rdy
+    //   [7]     0
+    //   [9:8]   rw state
+    //   [17:10] rd_cnt[7:0]
+    //   [25:18] wr_addr_cnt[7:0]
+    //   [27:26] 0
+    //   [31:28] magic = 0x1
+    wire bscan_tdi, bscan_drck, bscan_shift, bscan_capture, bscan_tdo;
+
+    BSCANE2 #(.JTAG_CHAIN(1)) u_bscan (
+        .TDI     (bscan_tdi),
+        .TDO     (bscan_tdo),
+        .DRCK    (bscan_drck),
+        .SHIFT   (bscan_shift),
+        .CAPTURE (bscan_capture),
+        .SEL     (),
+        .TMS     (),
+        .TCK     (),
+        .UPDATE  (),
+        .RESET   (),
+        .RUNTEST ()
+    );
+
+    wire [31:0] status_word = {
+        4'h1,                  // [31:28] magic
+        2'b00,                 // [27:26]
+        wr_addr_cnt[7:0],      // [25:18]
+        rd_cnt[7:0],           // [17:10]
+        state,                 // [9:8]
+        1'b0,                  // [7]
+        app_wdf_rdy,           // [6]
+        app_rdy,               // [5]
+        ui_clk_sync_rst,       // [4]
+        mmcm_locked,           // [3]
+        test_led,              // [2]
+        error_flag,            // [1]
+        init_calib_complete    // [0]
+    };
+
+    reg [31:0] status_sr = 32'd0;
+    always @(posedge bscan_drck) begin
+        if (bscan_capture)     status_sr <= status_word;
+        else if (bscan_shift)  status_sr <= {bscan_tdi, status_sr[31:1]};
+    end
+    assign bscan_tdo = status_sr[0];
+
     assign led[0] = ~mmcm_locked;          // D26
     assign led[1] = ~init_calib_complete;  // C26
     assign led[2] = test_led;                // B26
