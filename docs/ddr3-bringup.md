@@ -138,3 +138,29 @@ app_rdy             = 0    <-- 控制器不接收命令
 1. 确认核心板 VCCAUX_IO 实测电压（原理图或万用表量 VCCAUX_IO 引脚）；
 2. 1.8 V → 重生成 MIG（VCCAUX_IO=1.8V、关 DCI），或直接改 mig_7series_0.xdc 把 VCCAUX_IO HIGH 改 NORMAL 并把 SSTL15_T_DCI 改 SSTL15 做快速对照实验；
 3. 2.0 V → 说明 DCI 配置没问题，转而核对 DDR3 引脚是否与 K70T 参考板一致（本仓库引脚来自 K70T 的 K7_DDR3.ucf），以及 500 MHz 输入经 fabric MMCM 级联的时钟质量。
+
+## 诊断进展（2026-11-29 凌晨）
+
+### 已排除的假设
+
+| 假设 | 方法 | 结果 |
+| --- | --- | --- |
+| VCCAUX_IO / DCI 配置与板上供电不符 | 把 71 个引脚的 `VCCAUX_IO HIGH`→`NORMAL`、`SSTL15_T_DCI`→`SSTL15`（关 DCI），重编重烧 | `init_calib_complete` 仍为 0，**排除** |
+| `sys_rst` 极性接反 | 查生成代码 `parameter RST_ACT_LOW = 0`；本设计驱动 `sys_rst = ~rst_n` | 正常工作时为 0 = 释放复位，**排除** |
+| DDR3 引脚与仓库"已核实"列表不一致 | 厂商 UCF 71 脚 vs `litex/xc7k325t_linux.py` | 22 个可比对信号（含全部 DQS_P/N、DM、BA/CKE/CS/ODT/RAS/CAS/WE/RESET）**零差异** |
+
+### 未能实现的诊断（方案 A 的结论）
+
+原计划把 MIG 内部的 `rst_tmp` / `MMCM_Locked_i` 引到 BSCAN 状态字。**Vivado 综合不支持跨模块层级引用**（`Synth 8-36 ... is not declared`），仿真可以、综合不行。要引出来必须改生成 IP 的端口（3 个文件），代价高。
+
+替代方案：用 wrapper 已引出的 `device_temp`（MIG 内置 XADC）判断 MIG 是否在跑。实测该值恒为 **0**，属于"校准完成前不更新"，因此无法区分"PHY 在复位"与"PHY 在训练但失败"。
+
+### 运维发现：hw_server 偶发扫不到链
+
+现象：我们自己的 XVC 客户端读 IDCODE/BSCAN 一切正常，但 Vivado `open_hw_target` 报 `No devices detected`。处理：`systemctl --user restart xvcd-ch347.service` 后立即恢复正常（本次复现一次，重启后烧写成功）。怀疑是长时间多会话后的 CH347/USB 状态残留。
+
+### 下一步候选
+
+1. **核对 DQ/ADDR 引脚**（目前只验证了 DQS/DM/控制组）：从 `引脚原理图/核心板io原理图.pdf` 中提取 DQ0-31 与 ADDR 的球号逐一比对——这是目前唯一未验证且能解释"校准完全不过"的软件侧因素；
+2. **量板级供电**：DDR3L 1.35 V/1.5 V、VREF、VTT 端接（TPS51206）是否正常——硬件层原因同样表现为校准不过；
+3. 若前两项都正常，再考虑 LiteX/litedram 自带 DDR3 PHY 路线（仓库已为其备好 71 脚），绕开 MIG。

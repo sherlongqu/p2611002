@@ -60,6 +60,7 @@ module ddr3_test_top (
     wire          app_wdf_end, app_wdf_wren, app_wdf_rdy;
     wire          app_rd_data_end, app_rd_data_valid;
     wire          app_sr_active, app_ref_ack, app_zq_ack;
+    wire [11:0]   device_temp;
     wire [1:0]    state;
     wire [25:0]   rd_addr_cnt, wr_addr_cnt, rd_cnt;
     wire          error_flag, test_led;
@@ -124,7 +125,8 @@ module ddr3_test_top (
         .ui_clk              (ui_clk),
         .ui_clk_sync_rst     (ui_clk_sync_rst),
         .app_wdf_mask        (32'd0),
-        .sys_clk_i           (clk_500m),
+        .device_temp         (device_temp),
+                                                .sys_clk_i           (clk_500m),
         .sys_rst             (~rst_n)
     );
 
@@ -165,9 +167,9 @@ module ddr3_test_top (
     wire [31:0] status_word = {
         4'h1,                  // [31:28] magic
         2'b00,                 // [27:26]
-        wr_addr_cnt[7:0],      // [25:18]
-        rd_cnt[7:0],           // [17:10]
-        state,                 // [9:8]
+        rd_cnt[3:0],           // [25:22]
+        device_temp,           // [21:10] MIG XADC die temperature
+        state,                 // [9:8]   rw state
         1'b0,                  // [7]
         app_wdf_rdy,           // [6]
         app_rdy,               // [5]

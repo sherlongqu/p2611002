@@ -115,16 +115,18 @@ def main():
         print("\n--- sample %d, raw 0x%08X (magic 0x%X) ---" % (n + 1, w, magic))
         if magic != 0x1:
             print("  !! magic mismatch - USER1 register not responding")
+        temp_raw = (w >> 10) & 0xFFF
+        temp_c = temp_raw * 503.975 / 4096.0 - 273.15
         print("  init_calib_complete : %d" % (w & 1))
         print("  error_flag          : %d" % ((w >> 1) & 1))
         print("  test_led            : %d" % ((w >> 2) & 1))
-        print("  mmcm_locked         : %d" % ((w >> 3) & 1))
+        print("  mmcm_locked         : %d   (50 -> 500 MHz MMCM)" % ((w >> 3) & 1))
         print("  ui_clk_sync_rst     : %d" % ((w >> 4) & 1))
         print("  app_rdy             : %d" % ((w >> 5) & 1))
         print("  app_wdf_rdy         : %d" % ((w >> 6) & 1))
         print("  rw state            : %d" % ((w >> 8) & 3))
-        print("  rd_cnt[7:0]         : 0x%02X" % ((w >> 10) & 0xFF))
-        print("  wr_addr_cnt[7:0]    : 0x%02X" % ((w >> 18) & 0xFF))
+        print("  device_temp         : raw %4d -> %.1f C" % (temp_raw, temp_c))
+        print("  rd_cnt[3:0]         : 0x%X" % ((w >> 22) & 0xF))
         if n + 1 < LOOP:
             time.sleep(DELAY)
     j.s.close()
