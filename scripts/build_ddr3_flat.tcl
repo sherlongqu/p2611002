@@ -1,94 +1,67 @@
-# Flat build: GUI-generated MIG RTL + vendor DDR3 test + board pins.
-# MIG simulator models (*_sim.v) are excluded on purpose: they redefine
-# modules that the synthesis sources already provide.
+# DDR3 bring-up build (flat sources, no Vivado project).
+#
+# The MIG IP is generated once in the Vivado GUI for xc7k325tffg676-2
+# (see docs/ddr3-bringup.md for the exact settings), and its generated RTL is
+# then compiled as plain sources.  `read_ip` is deliberately NOT used: in batch
+# mode it re-runs IP generation, which fails for this instance with a device
+# mismatch and a file-delivery error.
+#
+# Layout expected by this script (copy both from the generated IP directory):
+#
+#   mig_gen/mig_7series_0/user_design/rtl/**/*.v
+#   mig_gen/mig_7series_0/user_design/constraints/mig_7series_0.xdc
+#
+# Everything is resolved relative to the repository root, so the script is
+# portable and carries no local absolute paths.
+
 set part "xc7k325tffg676-2"
 set top  "ddr3_test_top"
-file mkdir build
 
-set mig_srcs [list \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/mig_7series_0.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/mig_7series_0_mig.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/clocking/mig_7series_v4_2_clk_ibuf.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/clocking/mig_7series_v4_2_infrastructure.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/clocking/mig_7series_v4_2_iodelay_ctrl.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/clocking/mig_7series_v4_2_tempmon.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_arb_mux.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_arb_row_col.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_arb_select.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_bank_cntrl.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_bank_common.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_bank_compare.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_bank_mach.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_bank_queue.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_bank_state.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_col_mach.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_mc.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_rank_cntrl.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_rank_common.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_rank_mach.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/controller/mig_7series_v4_2_round_robin_arb.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ecc/mig_7series_v4_2_ecc_buf.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ecc/mig_7series_v4_2_ecc_dec_fix.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ecc/mig_7series_v4_2_ecc_gen.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ecc/mig_7series_v4_2_ecc_merge_enc.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ecc/mig_7series_v4_2_fi_xor.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ip_top/mig_7series_v4_2_mem_intfc.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ip_top/mig_7series_v4_2_memc_ui_top_std.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_byte_group_io.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_byte_lane.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_calib_top.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_if_post_fifo.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_mc_phy.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_mc_phy_wrapper.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_of_pre_fifo.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_4lanes.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ck_addr_cmd_delay.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_dqs_found_cal.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_dqs_found_cal_hr.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_init.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_cntlr.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_data.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_edge.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_lim.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_mux.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_po_cntlr.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_ocd_samp.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_oclkdelay_cal.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_prbs_rdlvl.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_rdlvl.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_tempmon.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_top.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_wrcal.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_wrlvl.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_phy_wrlvl_off_delay.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_prbs_gen.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_ddr_skip_calib_tap.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_poc_cc.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_poc_edge_store.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_poc_meta.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_poc_pd.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_poc_tap_base.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/phy/mig_7series_v4_2_poc_top.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ui/mig_7series_v4_2_ui_cmd.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ui/mig_7series_v4_2_ui_rd_data.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ui/mig_7series_v4_2_ui_top.v \
-    C:/Users/slg/Documents/deepseek-harness/default-workspace/p2611002-work/mig_gen/mig_7series_0/user_design/rtl/ui/mig_7series_v4_2_ui_wr_data.v \
+set MIG_ROOT "mig_gen/mig_7series_0/user_design"
+set MIG_RTL  "$MIG_ROOT/rtl"
+set MIG_XDC  "$MIG_ROOT/constraints/mig_7series_0.xdc"
+
+if {![file isdirectory $MIG_RTL]} {
+    error "MIG sources not found in $MIG_RTL - generate the IP in the GUI first (docs/ddr3-bringup.md)"
+}
+if {![file isfile $MIG_XDC]} {
+    error "MIG constraints not found: $MIG_XDC"
+}
+
+# recursive *.v collector, skipping the behavioural simulator models
+proc collect_verilog {dir} {
+    set out {}
+    foreach entry [glob -nocomplain -directory $dir *] {
+        if {[file isdirectory $entry]} {
+            set out [concat $out [collect_verilog $entry]]
+        } elseif {[string match "*.v" $entry] && ![string match "*_sim.v" $entry]} {
+            lappend out [file normalize $entry]
+        }
+    }
+    return $out
+}
+
+set srcs [concat [collect_verilog $MIG_RTL] [list \
     [file normalize rtl/vendor/ddr3_rw.v] \
-    [file normalize rtl/ddr3_test_top.v] ]
-read_verilog $mig_srcs
-puts "BUILD: read [llength $mig_srcs] verilog files"
+    [file normalize rtl/ddr3_test_top.v] \
+]]
+puts "BUILD: [llength $srcs] verilog files (MIG + bring-up top)"
+
+file mkdir build
+read_verilog $srcs
 read_xdc [file normalize constraints/ddr3_test.xdc]
-read_xdc [file normalize mig_gen/mig_7series_0/user_design/constraints/mig_7series_0.xdc]
+read_xdc [file normalize $MIG_XDC]
 
 synth_design -top $top -part $part
 opt_design
 
-# Clock-route waivers, applied AFTER the nets exist (an XDC read before
-# synth_design cannot resolve clk_50m_IBUF and silently drops the constraint).
-# G22 sits at IOB_X0Y124, far from the CMT column the placer picks for the
-# 50 MHz -> 500 MHz MMCM pair, so both clock rules need demoting:
-#   rule_gclkio_mmcm_*  : IOB -> MMCM not in the same clock region  -> FALSE
-#   rule_mmcm_mmcm      : MMCM -> MMCM cascade                      -> BACKBONE
+# The board has one 50 MHz oscillator, so a fabric MMCM raises it to the 500 MHz
+# the regenerated MIG asks for.  G22 sits at IOB_X0Y124, far from the CMT column
+# the placer picks, so the IOB->MMCM clock rule has to be demoted.  This can only
+# be done AFTER synthesis: an XDC read before synth_design cannot resolve
+# clk_50m_IBUF and silently drops the constraint.
+# Note: do NOT tag the 500 MHz net BACKBONE - it runs through a BUFG and bitgen
+# then fails DRC RTRES-1.  The MMCM->MMCM rule passes on its own.
 set n_ibuf [get_nets -quiet clk_50m_IBUF]
 if {[llength $n_ibuf]} {
     set_property CLOCK_DEDICATED_ROUTE FALSE $n_ibuf
@@ -96,12 +69,10 @@ if {[llength $n_ibuf]} {
 } else {
     puts "BUILD: WARNING clk_50m_IBUF not found"
 }
-# Do NOT tag the 500 MHz net BACKBONE: it runs through a BUFG, and bitgen then
-# fails DRC RTRES-1 ("BACKBONE set but no backbone resources used"). The
-# MMCM -> MMCM rule already passes on its own.
 
 place_design
 route_design
+
 report_utilization    -file build/ddr3_utilization.rpt
 report_timing_summary -file build/ddr3_timing_summary.rpt
 write_bitstream -force build/ddr3_test.bit

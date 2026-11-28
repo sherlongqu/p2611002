@@ -27,10 +27,23 @@ openFPGALoader -c ch347_jtag <design.bit>
 openFPGALoader -c ch347_jtag -f --fpga-part xc7k325tffg676 <design.bit>
 ```
 
+## Project Status (2026-11)
+
+| Subsystem | Status |
+| :--- | :--- |
+| JTAG / XVC debug path | Works - Vivado connects to the core board over XVC (`xc7k325t`) |
+| On-chip status readout (BSCANE2, no ILA licence needed) | Works - 32-bit status word read over JTAG |
+| DDR3 controller (MIG) | Bitstream builds and runs on hardware, timing clean; **PHY calibration does not complete yet** |
+| RISC-V SoC / Linux | Sources ready; needs a working DDR3 path |
+
+See the [bring-up summary](docs/bring-up-summary.md) for details.
+
 ## Documentation
 
 - [Toolchain & Environment Setup](docs/environment-setup.md)
 - [Core Board Bring-up & Debug Workflow Report](docs/report.md)
+- [Bring-up Summary (2026-11-28/29)](docs/bring-up-summary.md)
+- [DDR3 MIG bring-up log](docs/ddr3-bringup.md)
 
 ## License
 

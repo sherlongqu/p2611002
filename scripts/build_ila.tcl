@@ -1,3 +1,6 @@
+# NOTE: requires a Vivado licence that includes debug cores (create_debug_core).
+#       The free BASIC licence rejects it, which is why the bring-up design
+#       uses the BSCANE2 status register instead.
 # Non-project build with an ILA inserted after synthesis (create_debug_core).
 # Probe0 (12 bit, LSB first) = {uart_tx, led[0], led[1], led[2], dbg_cnt[7:0]}
 #   -> bit 11 = uart_tx, so a trigger on "bit11 == 0" catches a UART start bit.
