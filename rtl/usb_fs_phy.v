@@ -226,7 +226,7 @@ module usb_fs_phy (
                             rx_active <= 1'b0;
                             rx_synced <= 1'b0;
                         end
-                    end else begin
+                    end else begin : rx_bit_sample
                         reg bit_val;
                         bit_val = (line_j == rx_prev_j);
                         rx_prev_j <= line_j;
