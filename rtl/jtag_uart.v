@@ -19,8 +19,9 @@
 //             [13:12] 0
 //             [11:8]  0
 //             [7:0]   head_byte  (next byte, without consuming it)
-//   sel 1 : same as sel 0
-//   sel 2 : pop one captured byte (on Update-DR)
+//   sel 1 : next four captured bytes (32-bit word, no side effect)
+//   sel 2 : pop four captured bytes (on Update-DR)
+//   sel 4 : pop one captured byte   (on Update-DR)
 //   sel 3 : push one byte to the CPU (bits [7:0], on Update-DR)
 //
 // Reading status does not consume anything, so a lost status read is harmless;
@@ -28,7 +29,7 @@
 `timescale 1ns / 1ps
 
 module jtag_uart #(
-    parameter integer FIFO_AW = 8          // 256 byte capture FIFO
+    parameter integer FIFO_AW = 11         // 2048 byte capture FIFO
 ) (
     input  wire       clk,                 // system clock (CPU side)
     input  wire       rst_n,
@@ -61,7 +62,10 @@ module jtag_uart #(
     end
 
     wire [FIFO_AW-1:0] rptr_next = rptr + 1'b1;
+    wire [FIFO_AW-1:0] rptr_next4 = rptr + 3'd4;   // 2'd4 would truncate to 0
     wire [7:0] head_byte = mem[rptr];
+    wire [31:0] head_word = {mem[rptr + 2'd3], mem[rptr + 2'd2],
+                             mem[rptr + 2'd1], mem[rptr]};
     wire [FIFO_AW-1:0] tx_count = wptr - rptr;
     wire tx_full = (tx_count == DEPTH - 1);
 
@@ -110,7 +114,7 @@ module jtag_uart #(
     wire [31:0] status_word = {
         4'h5,                      // [31:28] magic
         4'h0,                      // [27:24]
-        tx_count,                  // [23:16]
+        tx_count[7:0],             // [23:16] (FIFO_AW can exceed 8)
         rx_valid,                  // [15]
         tx_full,                   // [14]
         2'b00,                     // [13:12]
@@ -118,7 +122,7 @@ module jtag_uart #(
         head_byte                  // [7:0]
     };
 
-    wire [31:0] reg_mux = (sel == 4'd1) ? {24'd0, head_byte} : status_word;
+    wire [31:0] reg_mux = (sel == 4'd1) ? head_word : status_word;
 
     always @(posedge bscan_drck) begin
         if (bscan_capture)     sr <= reg_mux;
@@ -128,7 +132,9 @@ module jtag_uart #(
     always @(posedge bscan_update) begin
         sel <= sr[11:8];
         if (sr[11:8] == 4'd2) begin
-            rptr <= rptr_next;              // consume the byte we just read
+            rptr <= rptr_next4;             // consume the four bytes we just read
+        end else if (sr[11:8] == 4'd4) begin
+            rptr <= rptr_next;              // consume a single byte (tail)
         end else if (sr[11:8] == 4'd3) begin
             j_data   <= sr[7:0];            // hand a byte to the CPU
             j_toggle <= ~j_toggle;

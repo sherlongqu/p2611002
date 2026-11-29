@@ -18,6 +18,15 @@ static void uart_puts(const char *s) {
     }
 }
 
+static void uart_puthex(uint32_t v) {
+    static const char hex[] = "0123456789abcdef";
+    uart_putc('0');
+    uart_putc('x');
+    for (int shift = 28; shift >= 0; shift -= 4) {
+        uart_putc(hex[(v >> shift) & 0xFu]);
+    }
+}
+
 int main(void) {
     const uint8_t local_mac[6] = {0x02, 0x26, 0x11, 0x00, 0x02, 0x01};
     const uint8_t local_ip[4]  = {192, 168, 1, 100};
@@ -29,8 +38,43 @@ int main(void) {
     for (volatile uint32_t i = 0; i < 5000000u && !ddr3_is_ready(); i++) { }
 
     if (ddr3_is_ready()) {
-        int rc = ddr3_run_selftest(256u);
-        uart_puts(rc == 0 ? "DDR3L SelfTest: PASS\r\n" : "DDR3L SelfTest: FAIL\r\n");
+        /* Staged scan: every pattern over 4 KB, 256 KB and 4 MB.  Small sizes
+           catch wiring/decode problems quickly, the 4 MB stage crosses DRAM
+           rows and banks.  One character per (size, pattern) keeps the console
+           short: '.' pass, 'F' followed by the failure code. */
+        static const uint32_t sizes[3]      = { 1024u, 65536u, 1048576u };
+        static const char    *size_names[3] = { "4KB", "256KB", "4MB" };
+        uint32_t total = 0;
+        uint32_t failed = 0;
+
+        uart_puts("DDR3 scan (write/read back, 6 patterns per size)\r\n");
+        for (uint32_t s = 0; s < 3u; s++) {
+            uart_puts("  ");
+            uart_puts(size_names[s]);
+            uart_puts(": ");
+            for (uint32_t k = 0; k < DDR3_PATTERNS; k++) {
+                int rc = ddr3_test_one(sizes[s], k);
+                total++;
+                if (rc == 0) {
+                    uart_putc('.');
+                } else {
+                    failed++;
+                    uart_putc('F');
+                    uart_puthex((uint32_t)rc);
+                }
+            }
+            uart_puts("\r\n");
+        }
+
+        if (failed == 0u) {
+            uart_puts("DDR3: PASS ");
+        } else {
+            uart_puts("DDR3: FAIL ");
+        }
+        uart_puthex(total - failed);
+        uart_puts("/");
+        uart_puthex(total);
+        uart_puts("\r\n");
     } else {
         uart_puts("DDR3L: Not calibrated\r\n");
     }

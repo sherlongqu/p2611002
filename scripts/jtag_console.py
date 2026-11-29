@@ -34,7 +34,7 @@ PORT = 2542
 TIMEOUT = 20.0
 
 USER1 = 0x02
-SEL_STATUS, SEL_POP, SEL_PUSH = 0, 2, 3
+SEL_STATUS, SEL_WORD, SEL_POP4, SEL_PUSH, SEL_POP1 = 0, 1, 2, 3, 4
 MAGIC = 0x5
 
 
@@ -179,11 +179,18 @@ def main():
         while TIMEOUT == 0 or time.time() - start < TIMEOUT:
             st = j.read_sel(SEL_STATUS)
             count = (st >> 16) & 0xFF
-            if count:
+            if count >= 4:
+                word = j.read_sel(SEL_WORD)
+                for k in range(4):
+                    sys.stdout.write(chr((word >> (8 * k)) & 0xFF))
+                sys.stdout.flush()
+                total += 4
+                j.do_sel(SEL_POP4)
+            elif count:
                 sys.stdout.write(chr(st & 0xFF))
                 sys.stdout.flush()
                 total += 1
-                j.do_sel(SEL_POP)
+                j.do_sel(SEL_POP1)
             else:
                 time.sleep(0.02)
     except KeyboardInterrupt:
