@@ -439,6 +439,18 @@ module soc_top #(
     // -------------------------------------------------------------------------
     // Bus Multiplexer & CPU Instance
     // -------------------------------------------------------------------------
+    // In the SOC_MIN bring-up build the Ethernet and USB blocks are not
+    // instantiated, so their address ranges must complete immediately instead of
+    // waiting for a ready that never comes (main.c initialises both and would
+    // otherwise hang on the first register access).
+`ifdef SOC_MIN
+    wire eth_sel_eff = 1'b0;
+    wire usb_sel_eff = 1'b0;
+`else
+    wire eth_sel_eff = sel_eth;
+    wire usb_sel_eff = sel_usb;
+`endif
+
     always @(*) begin
         if (sel_bram) begin
             mem_rdata = bram_rdata;
@@ -446,10 +458,10 @@ module soc_top #(
         end else if (sel_sys) begin
             mem_rdata = sys_rdata;
             mem_ready = sys_ready;
-        end else if (sel_eth) begin
+        end else if (eth_sel_eff) begin
             mem_rdata = eth_rdata;
             mem_ready = eth_ready;
-        end else if (sel_usb) begin
+        end else if (usb_sel_eff) begin
             mem_rdata = usb_rdata;
             mem_ready = usb_ready;
         end else if (sel_ddr3) begin

@@ -24,6 +24,10 @@ int main(void) {
 
     uart_puts("XC7K325T RV32I SoC Booted!\r\n");
 
+    /* MIG asserts init_calib_complete a while after configuration, so checking
+       immediately always reported "not calibrated". Wait for it (bounded). */
+    for (volatile uint32_t i = 0; i < 5000000u && !ddr3_is_ready(); i++) { }
+
     if (ddr3_is_ready()) {
         int rc = ddr3_run_selftest(256u);
         uart_puts(rc == 0 ? "DDR3L SelfTest: PASS\r\n" : "DDR3L SelfTest: FAIL\r\n");
@@ -31,9 +35,11 @@ int main(void) {
         uart_puts("DDR3L: Not calibrated\r\n");
     }
 
+    uart_puts("ETH: init\r\n");
     eth_init(1u);
     uart_puts("ETH RGMII MAC Initialized (192.168.1.100)\r\n");
 
+    uart_puts("USB: init\r\n");
     usb_init();
     uart_puts("USB 1.1 Full-Speed Controller Initialized\r\n");
 

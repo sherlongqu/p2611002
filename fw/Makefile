@@ -14,7 +14,7 @@ firmware.bin: firmware.elf
 	$(OBJCOPY) -O binary $< $@
 
 firmware.hex: firmware.bin
-	python3 -c 'import sys; d=open("firmware.bin","rb").read(); d+=b"\x00"*((4-len(d)%4)%4); print("\n".join(f"{int.from_bytes(d[i:i+4],\"little\"):08x}" for i in range(0,len(d),4)))' > $@
+	python3 bin2hex.py
 
 clean:
 	rm -f firmware.elf firmware.bin firmware.hex
