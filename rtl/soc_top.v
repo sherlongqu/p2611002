@@ -64,7 +64,7 @@ module soc_top #(
 `endif
 );
 
-    wire clk_sys, clk_48m, clk_125m, clk_125m_90, clk_200m, pll_locked;
+    wire clk_sys, clk_48m, clk_125m, clk_125m_90, clk_200m, clk_500m, pll_locked;
     clk_gen u_clk_gen (
         .clk_50m     (clk_50m),
         .rst_n       (rst_n),
@@ -73,6 +73,7 @@ module soc_top #(
         .clk_125m    (clk_125m),
         .clk_125m_90 (clk_125m_90),
         .clk_200m    (clk_200m),
+        .clk_500m    (clk_500m),
         .locked      (pll_locked)
     );
 
@@ -156,6 +157,24 @@ module soc_top #(
         .rx_valid (uart_rx_valid)
     );
 
+    // ------------------------------------------- JTAG console (no pins needed)
+    // Everything the CPU writes to UART_DATA is captured and read out over the
+    // JTAG chain; bytes pushed from the host are presented through the same
+    // receive path as the UART pins.  See rtl/jtag_uart.v.
+    wire [7:0] jtag_rx_data;
+    wire       jtag_rx_valid;
+    reg        jtag_rx_clear;
+
+    jtag_uart u_jtag_uart (
+        .clk      (clk_sys),
+        .rst_n    (sys_rst_n),
+        .tx_start (uart_tx_start),
+        .tx_data  (uart_tx_data),
+        .rx_valid (jtag_rx_valid),
+        .rx_data  (jtag_rx_data),
+        .rx_clear (jtag_rx_clear)
+    );
+
     wire ddr3_calib_done;
     reg  sys_ready;
     reg [31:0] sys_rdata;
@@ -172,6 +191,7 @@ module soc_top #(
         end else begin
             uart_tx_start <= 1'b0;
             uart_rx_clear <= 1'b0;
+            jtag_rx_clear <= 1'b0;
             bram_ready    <= sel_bram && bus_req && !bram_ready;
 
             if (sel_sys && bus_req && !sys_ready) begin
@@ -182,8 +202,10 @@ module soc_top #(
                             uart_tx_data  <= mem_wdata[7:0];
                             uart_tx_start <= 1'b1;
                         end else begin
-                            sys_rdata     <= {23'd0, uart_rx_valid, uart_rx_data};
+                            sys_rdata     <= {23'd0, (uart_rx_valid | jtag_rx_valid),
+                                              jtag_rx_valid ? jtag_rx_data : uart_rx_data};
                             uart_rx_clear <= 1'b1;
+                            jtag_rx_clear <= 1'b1;
                         end
                     end
                     8'h04: sys_rdata <= {30'd0, uart_rx_valid, uart_tx_busy};
@@ -201,6 +223,30 @@ module soc_top #(
         end
     end
 
+`ifdef SOC_MIN
+    // Bring-up build: the Ethernet MAC and USB controller are not needed to
+    // prove the CPU + DDR3 + console path, and their RGMII clock tree on
+    // unassigned connector pins makes place/route stall.  Park both buses.
+    wire [31:0] eth_rdata;
+    wire        eth_ready;
+    wire [31:0] usb_rdata;
+    wire        usb_ready;
+
+    assign eth_rdata   = 32'd0;
+    assign eth_ready   = 1'b0;
+    assign eth_txc     = 1'b0;
+    assign eth_tx_ctl  = 1'b0;
+    assign eth_txd     = 4'd0;
+    assign eth_rst_n   = 1'b1;
+    assign eth_mdc     = 1'b0;
+    assign eth_mdio    = 1'bz;
+
+    assign usb_rdata   = 32'd0;
+    assign usb_ready   = 1'b0;
+    assign usb_dp      = 1'bz;
+    assign usb_dm      = 1'bz;
+    assign usb_pullup  = 1'b0;
+`else
     // -------------------------------------------------------------------------
     // Gigabit Ethernet RGMII MAC
     // -------------------------------------------------------------------------
@@ -268,6 +314,8 @@ module soc_top #(
         .usb_dm     (usb_dm),
         .usb_pullup (usb_pullup)
     );
+
+`endif
 
     // -------------------------------------------------------------------------
     // DDR3L (MIG 7-Series Native UI)
@@ -353,13 +401,14 @@ module soc_top #(
         .ui_clk              (ui_clk),
         .ui_clk_sync_rst     (ui_clk_sync_rst),
         .app_wdf_mask        (app_wdf_mask),
-        .sys_clk_i           (clk_200m),
-        .sys_rst             (rst_n)
+        .sys_clk_i           (clk_500m),
+        .clk_200_ref         (clk_200m),
+        .sys_rst             (~rst_n)     // MIG sys_rst is ACTIVE HIGH
     );
 `elsif SIMULATION
     mig_native_sim u_mig_sim (
-        .sys_clk_i           (clk_200m),
-        .sys_rst             (rst_n),
+        .sys_clk_i           (clk_500m),
+        .sys_rst             (~rst_n),
         .ui_clk              (ui_clk),
         .ui_clk_sync_rst     (ui_clk_sync_rst),
         .init_calib_complete (ddr3_calib_done),

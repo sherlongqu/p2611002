@@ -15,6 +15,7 @@ module clk_gen (
     output wire clk_125m,
     output wire clk_125m_90,
     output wire clk_200m,
+    output wire clk_500m,   // MIG sys_clk (this MIG is built for 500 MHz)
     output wire locked
 );
 
@@ -23,20 +24,23 @@ module clk_gen (
     reg r_125m    = 1'b0;
     reg r_125m_90 = 1'b0;
     reg r_200m    = 1'b0;
+    reg r_500m    = 1'b0;
     always #10.417 r_48m     = ~r_48m;
     always #4      r_125m    = ~r_125m;
     always @(posedge r_125m or negedge r_125m) #2 r_125m_90 <= r_125m;
     always #2.5    r_200m    = ~r_200m;
+    always #1      r_500m    = ~r_500m;
 
     assign clk_sys     = clk_50m;
     assign clk_48m     = r_48m;
     assign clk_125m    = r_125m;
     assign clk_125m_90 = r_125m_90;
     assign clk_200m    = r_200m;
+    assign clk_500m    = r_500m;
     assign locked      = rst_n;
 `else
     wire clk_fb_mmcm, clk_fb_pll;
-    wire clk_50m_unbuf, clk_125m_unbuf, clk_125m_90_unbuf, clk_200m_unbuf, clk_48m_unbuf;
+    wire clk_50m_unbuf, clk_125m_unbuf, clk_125m_90_unbuf, clk_200m_unbuf, clk_500m_unbuf, clk_48m_unbuf;
     wire mmcm_locked, pll_locked;
 
     // MMCM: VCO = 50 MHz * 20 = 1000 MHz
@@ -50,6 +54,7 @@ module clk_gen (
         .CLKOUT2_DIVIDE       (8),    // 125 MHz @ 90 deg
         .CLKOUT2_PHASE        (90.0),
         .CLKOUT3_DIVIDE       (5),    // 200 MHz
+        .CLKOUT4_DIVIDE       (2),    // 500 MHz -> MIG sys_clk
         .DIVCLK_DIVIDE        (1)
     ) u_mmcm (
         .CLKIN1   (clk_50m),
@@ -61,6 +66,7 @@ module clk_gen (
         .CLKOUT1  (clk_125m_unbuf),
         .CLKOUT2  (clk_125m_90_unbuf),
         .CLKOUT3  (clk_200m_unbuf),
+        .CLKOUT4  (clk_500m_unbuf),
         .LOCKED   (mmcm_locked),
         .PWRDWN   (1'b0),
         .RST      (~rst_n),
@@ -103,6 +109,7 @@ module clk_gen (
     BUFG u_bufg_125m    (.I(clk_125m_unbuf),    .O(clk_125m));
     BUFG u_bufg_125m_90 (.I(clk_125m_90_unbuf), .O(clk_125m_90));
     BUFG u_bufg_200m    (.I(clk_200m_unbuf),    .O(clk_200m));
+    BUFG u_bufg_500m    (.I(clk_500m_unbuf),    .O(clk_500m));
 
     assign locked = mmcm_locked && pll_locked;
 `endif
