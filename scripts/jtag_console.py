@@ -17,10 +17,13 @@ usage:
     python scripts/jtag_console.py                     # 20 s, print everything
     python scripts/jtag_console.py --timeout 0         # until Ctrl-C
     python scripts/jtag_console.py --send "hello\\n"   # type at the SoC
+    python scripts/jtag_console.py --interactive       # type live (Ctrl-C quits)
     python scripts/jtag_console.py --host 127.0.0.1 --port 2542
 
 exit code 0 if anything was received, 1 otherwise.
 """
+import os
+import select as _select
 import socket
 import struct
 import sys
@@ -95,9 +98,41 @@ class XVC:
         return self.pack(self.shift_dr((sel << 8) | value, 32))
 
 
+def interactive(j):
+    """Live console: forward stdin bytes to the SoC and print what comes back."""
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    tty.setraw(fd)
+    print("# interactive - Ctrl-C to quit", file=sys.stderr)
+    try:
+        while True:
+            r, _, _ = _select.select([fd], [], [], 0.02)
+            if r:
+                ch = os.read(fd, 1)
+                if ch == b"\x03":
+                    break
+                if ch:
+                    j.do_sel(SEL_PUSH, ch[0])
+            st = j.read_sel(SEL_STATUS)
+            if (st >> 16) & 0xFF:
+                sys.stdout.write(chr(st & 0xFF))
+                sys.stdout.flush()
+                j.do_sel(SEL_POP)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        print("", file=sys.stderr)
+    return 0
+
+
 def main():
     global HOST, PORT, TIMEOUT
     to_send = b""
+    do_interactive = False
     args = sys.argv[1:]
     i = 0
     while i < len(args):
@@ -113,6 +148,8 @@ def main():
                 TIMEOUT = float(v)
             else:
                 to_send = v.encode("utf-8").decode("unicode_escape").encode("latin-1")
+        elif a == "--interactive":
+            do_interactive = True
         else:
             sys.exit("unknown argument %r" % a)
         i += 1
@@ -125,6 +162,9 @@ def main():
         print("# no JTAG console found (magic 0x%X) - is the SoC bitstream loaded?"
               % ((st >> 28) & 0xF), file=sys.stderr)
         return 1
+
+    if do_interactive:
+        return interactive(j)
 
     for b in to_send:
         j.do_sel(SEL_PUSH, b)

@@ -95,7 +95,7 @@ bne_lbl(2, 0, "calib_ok")
 emit(addi(4, 4, -1))
 bne_lbl(4, 0, "wait")
 print_str("d\r\n")
-jal_lbl(0, "halt")
+jal_lbl(0, "prompt")
 
 label("calib_ok")
 print_str("D\r\n")
@@ -108,13 +108,33 @@ emit(sw(5, 6, 0))
 emit(lw(7, 6, 0))
 bne_lbl(5, 7, "mismatch")
 print_str("W\r\n")
-jal_lbl(0, "halt")
+jal_lbl(0, "prompt")
 
 label("mismatch")
 print_str("w\r\n")
 
-label("halt")
-emit(jal(0, 0))                         # halt
+# ------------------------------------------------------------------ interactive
+# Poll UART_DATA; every received byte is echoed back, and a carriage return also
+# prints a fresh prompt.  Bytes arrive from the JTAG console (rtl/jtag_uart.v)
+# through the same MMIO register as a real UART would use.
+label("prompt")
+print_str("\r\n> ")
+
+label("loop")
+emit(lw(2, 1, 0))                       # x2 = UART_DATA  ([8] = rx_valid)
+emit(andi(3, 2, 0x100))                 # rx_valid?
+bne_lbl(3, 0, "got")
+jal_lbl(0, "loop")
+
+label("got")
+emit(andi(2, 2, 0xFF))                  # x2 = received byte
+emit(lw(4, 1, 4))                       # x4 = UART_STATUS
+emit(andi(4, 4, 1))                     # tx_busy?
+emit(bne(4, 0, -8))                     # spin while busy
+emit(sw(2, 1, 0))                       # echo the byte
+emit(addi(5, 0, 13))                    # x5 = '\r'
+bne_lbl(2, 5, "loop")                   # not a newline -> keep polling
+jal_lbl(0, "prompt")
 
 # ------------------------------------------------------------------- resolve labels
 for idx, target, kind, ops in fixups:
