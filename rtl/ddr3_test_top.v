@@ -134,25 +134,43 @@ module ddr3_test_top (
         .sys_rst             (~rst_n)
     );
 
-    // ------------------------------------------------- JTAG status register
-    // USER1 (IR 0x02) exposes a 32-bit status word that can be shifted out
-    // through the same XVC cable. This replaces a Vivado ILA (create_debug_core
-    // is not covered by the BASIC licence) with ~40 lines of user logic.
+    // --------------------------------------------------- stress counters
+    // Everything below runs on ui_clk (125 MHz = 500 MHz / 4:1).  The counters
+    // only advance once calibration is done, so sampling (cycles, write
+    // commands, read beats) before and after a soak gives the achieved
+    // bandwidth directly:
+    //     write BW = d(wr_txn_cnt)  * 32 B / (d(cyc_cnt) / F_UI)
+    //     read  BW = d(rd_beat_cnt) * 32 B / (d(cyc_cnt) / F_UI)
+    reg [31:0] cyc_cnt     = 32'd0;
+    reg [31:0] wr_txn_cnt  = 32'd0;
+    reg [31:0] rd_beat_cnt = 32'd0;
+
+    always @(posedge ui_clk) begin
+        if (ui_clk_sync_rst || !init_calib_complete) begin
+            cyc_cnt     <= 32'd0;
+            wr_txn_cnt  <= 32'd0;
+            rd_beat_cnt <= 32'd0;
+        end else begin
+            cyc_cnt <= cyc_cnt + 32'd1;
+            if (app_en && (app_cmd == 3'd0)) begin
+                wr_txn_cnt <= wr_txn_cnt + 32'd1;
+            end
+            if (app_rd_data_valid) begin
+                rd_beat_cnt <= rd_beat_cnt + 32'd1;
+            end
+        end
+    end
+
+    // --------------------------------------------- JTAG data register (USER1)
+    // A single BSCANE2 (USER1, IR 0x02) exposes several 32-bit values through a
+    // selector: only the first BSCANE2 answers on this device, so instead of one
+    // primitive per counter the low two bits of the shifted-in word select which
+    // value the NEXT capture returns (latched on UPDATE):
     //
-    //   [0]     init_calib_complete
-    //   [1]     error_flag          (vendor R/W mismatch)
-    //   [2]     test_led            (vendor pass indicator, toggles)
-    //   [3]     mmcm_locked
-    //   [4]     ui_clk_sync_rst
-    //   [5]     app_rdy
-    //   [6]     app_wdf_rdy
-    //   [7]     0
-    //   [9:8]   rw state
-    //   [17:10] rd_cnt[7:0]
-    //   [25:18] wr_addr_cnt[7:0]
-    //   [27:26] 0
-    //   [31:28] magic = 0x1
-    wire bscan_tdi, bscan_drck, bscan_shift, bscan_capture, bscan_tdo;
+    //     0 = status word   1 = write commands   2 = read beats   3 = ui_clk cycles
+    //
+    // The selector defaults to 0, so a plain 32-bit read still returns the status.
+    wire bscan_tdi, bscan_drck, bscan_shift, bscan_capture, bscan_update, bscan_tdo;
 
     BSCANE2 #(.JTAG_CHAIN(1)) u_bscan (
         .TDI     (bscan_tdi),
@@ -160,10 +178,10 @@ module ddr3_test_top (
         .DRCK    (bscan_drck),
         .SHIFT   (bscan_shift),
         .CAPTURE (bscan_capture),
+        .UPDATE  (bscan_update),
         .SEL     (),
         .TMS     (),
         .TCK     (),
-        .UPDATE  (),
         .RESET   (),
         .RUNTEST ()
     );
@@ -184,11 +202,19 @@ module ddr3_test_top (
         init_calib_complete    // [0]
     };
 
+    reg [1:0]  reg_sel   = 2'd0;
     reg [31:0] status_sr = 32'd0;
+
+    wire [31:0] reg_mux = (reg_sel == 2'd1) ? wr_txn_cnt  :
+                          (reg_sel == 2'd2) ? rd_beat_cnt :
+                          (reg_sel == 2'd3) ? cyc_cnt     : status_word;
+
     always @(posedge bscan_drck) begin
-        if (bscan_capture)     status_sr <= status_word;
+        if (bscan_capture)     status_sr <= reg_mux;
         else if (bscan_shift)  status_sr <= {bscan_tdi, status_sr[31:1]};
     end
+    always @(posedge bscan_update) reg_sel <= status_sr[1:0];
+
     assign bscan_tdo = status_sr[0];
 
     assign led[0] = ~mmcm_locked;          // D26

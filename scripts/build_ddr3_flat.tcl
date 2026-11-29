@@ -17,6 +17,42 @@
 set part "xc7k325tffg676-2"
 set top  "ddr3_test_top"
 
+# ---------------------------------------------------------------------------
+# The generated MIG RTL needs the IDELAYCTRL reference-clock fix (see
+# docs/ddr3-bringup.md). Apply it here so a freshly generated IP can never be
+# built without it - forgetting the patch produces a bitstream that loads fine
+# but never completes DDR3 calibration.
+# ---------------------------------------------------------------------------
+proc find_python {} {
+    # On Windows `auto_execok python3` can return the Microsoft Store alias stub,
+    # which exists on PATH but cannot actually be executed. Probe each candidate.
+    foreach cand {python python3 py} {
+        set p [auto_execok $cand]
+        if {$p eq ""} { continue }
+        if {[catch {exec $p -c "print(1)"} out]} { continue }
+        if {[string trim $out] eq "1"} { return $p }
+    }
+    return ""
+}
+
+proc run_idelay_patch {} {
+    set patcher [file normalize scripts/patch_mig_idelay_ref.py]
+    if {![file isfile $patcher]} {
+        puts "BUILD: WARNING patch script not found - skipping"
+        return
+    }
+    set py [find_python]
+    if {$py eq ""} {
+        puts "BUILD: WARNING no working python found - IDELAY patch NOT applied"
+        return
+    }
+    if {[catch {exec $py $patcher 2>@1} out]} {
+        error "IDELAY patch failed:\n$out"
+    }
+    puts "BUILD: idelay patch ([file tail $py]) -> [string trim $out]"
+}
+run_idelay_patch
+
 set MIG_ROOT "mig_gen/mig_7series_0/user_design"
 set MIG_RTL  "$MIG_ROOT/rtl"
 set MIG_XDC  "$MIG_ROOT/constraints/mig_7series_0.xdc"
@@ -46,6 +82,16 @@ set srcs [concat [collect_verilog $MIG_RTL] [list \
     [file normalize rtl/ddr3_test_top.v] \
 ]]
 puts "BUILD: [llength $srcs] verilog files (MIG + bring-up top)"
+
+# hard stop if the patch did not land - a wrong IDELAY reference clock still
+# produces a valid bitstream, it just never calibrates
+set fh [open [file normalize $MIG_RTL/mig_7series_0_mig.v] r]
+set mig_txt [read $fh]
+close $fh
+if {[string first "clk_200_ref" $mig_txt] < 0} {
+    error "MIG source has no clk_200_ref port - IDELAYCTRL reference patch missing"
+}
+puts "BUILD: IDELAYCTRL 200 MHz reference patch present"
 
 file mkdir build
 read_verilog $srcs
