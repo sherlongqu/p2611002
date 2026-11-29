@@ -9,6 +9,9 @@ the whole test runs over the same XVC cable without Vivado:
     USER3 (IR 0x04)  returned read beats      (32 B each)
     USER4 (IR 0x05)  free running ui_clk cycles
 
+The 32-bit cycle counter wraps every 2**32 / F_UI seconds (~34 s at 125 MHz), so
+keep the sampling interval well below half of that - the default is 10 s.
+
 The counters only run after calibration, so bandwidth follows from two samples:
 
     write BW = d(wr) * 32 B / (d(cycles) / F_UI)
@@ -29,7 +32,7 @@ import time
 HOST = "127.0.0.1"
 PORT = 2542
 MINUTES = 10.0
-INTERVAL = 30.0
+INTERVAL = 10.0
 F_UI = 125e6          # ui_clk = PHY 500 MHz / 4:1
 
 USER1 = 0x02   # the only JTAG data register; the low 2 TDI bits select the value
@@ -176,6 +179,10 @@ def main():
         d_rd = (cur["rd"] - prev["rd"]) & 0xFFFFFFFF
         if d_cyc == 0:
             failures.append("ui_clk cycle counter stopped")
+            break
+        if d_cyc >= 0x80000000:
+            failures.append("sampling interval too long for the 32-bit cycle counter "
+                            "(%d cycles) - rerun with --interval <= 15" % d_cyc)
             break
 
         dt = d_cyc / F_UI
