@@ -62,6 +62,40 @@ int ddr3_test_one(uint32_t words, uint32_t kind) {
     return 0;
 }
 
+/*
+ * Walk the whole address space, touching one word every `stride_bytes`.
+ *
+ * A dense 1 GB march is not practical through this bus: every 32-bit access
+ * makes the bridge issue a full 256-bit MIG burst, so covering 2^28 words twice
+ * would take hundreds of millions of single-beat transactions.  A strided walk
+ * still exercises every row/bank/page decode across the full 1 GB, because each
+ * probe address differs in the bits the controller uses for those selections.
+ *
+ * returns 0, -1 if not calibrated, or (6 << 20) | probe_index on failure.
+ */
+int ddr3_walk_range(uint32_t stride_bytes) {
+    volatile uint32_t *ddr = (volatile uint32_t *)DDR3_BASE;
+    uint32_t step = stride_bytes >> 2;
+
+    if (step == 0) {
+        step = 1;
+    }
+    if (!ddr3_is_ready()) {
+        return -1;
+    }
+
+    for (uint32_t a = 0; a < (DDR3_SIZE >> 2); a += step) {
+        ddr[a] = DDR3_BASE + (a << 2);
+    }
+    uint32_t probe = 0;
+    for (uint32_t a = 0; a < (DDR3_SIZE >> 2); a += step, probe++) {
+        if (ddr[a] != DDR3_BASE + (a << 2)) {
+            return (int)((6u << 20) | (probe & 0xFFFFFu));
+        }
+    }
+    return 0;
+}
+
 /* Kept for compatibility with the earlier call sites. */
 int ddr3_run_selftest(uint32_t words_to_test) {
     return ddr3_test_one(words_to_test, 4u);

@@ -66,6 +66,41 @@ int main(void) {
             uart_puts("\r\n");
         }
 
+        /* Whole-range address walk: one probe word every 16 KB, so all 65536
+           pages of the 1 GB are checked for decode faults. */
+        uart_puts("  1GB walk: ");
+        {
+            int rc = ddr3_walk_range(16384u);
+            total++;
+            if (rc == 0) {
+                uart_putc('.');
+            } else {
+                failed++;
+                uart_putc('F');
+                uart_puthex((uint32_t)rc);
+            }
+        }
+        uart_puts("\r\n");
+
+#ifdef DDR3_FULL_DENSE
+        /* Deliberate, long-running option: dense march over the full 1 GB with
+           every pattern.  At the current single-beat bus throughput this needs
+           hours, so it is opt-in via -DDDR3_FULL_DENSE. */
+        uart_puts("  1GB dense march (slow): ");
+        for (uint32_t k = 0; k < DDR3_PATTERNS; k++) {
+            int rc = ddr3_test_one(DDR3_SIZE >> 2, k);
+            total++;
+            if (rc == 0) {
+                uart_putc('.');
+            } else {
+                failed++;
+                uart_putc('F');
+                uart_puthex((uint32_t)rc);
+            }
+        }
+        uart_puts("\r\n");
+#endif
+
         if (failed == 0u) {
             uart_puts("DDR3: PASS ");
         } else {
