@@ -12,7 +12,7 @@
 | 状态寄存器观测（BSCANE2） | ✅ 可用 | USER1（IR 0x02）32 位状态字，经 XVC 读取，不依赖 Vivado |
 | DDR3 MIG IP | ✅ 已重生成 | 为本板 500 MHz / 4:1 / `MT41K256M16XX-107` |
 | DDR3 bitstream | ✅ 已生成并上板 | WNS **+0.581 ns**、WHS **+0.053 ns**，setup/hold 干净 |
-| DDR3 校准 | ❌ 未通过 | `init_calib_complete = 0`，`app_rdy = 0`；`mmcm_locked = 1` |
+| DDR3 校准 | ✅ **通过** | `init_calib_complete = 1`、`app_rdy = 1`、读写自检 `error_flag = 0`，die 温度 41.3 °C |
 | ILA 波形 | ⛔ 受授权限制 | BASIC 授权不含 `create_debug_core` |
 
 ## 一、调试通路（已完成）
@@ -59,8 +59,10 @@ BASIC 授权不允许 `create_debug_core`，因此在 `rtl/ddr3_test_top.v` 中�
 
 ## 三、DDR3 现状
 
-`init_calib_complete = 0` 且 `app_rdy = 0`，但 MMCM 锁定、控制器已出复位，
-说明失败发生在 PHY 校准阶段。已排除：
+**已通过。** 此前的失败根因是 MIG 把系统时钟（500 MHz）直接接进了要求 200 MHz 的
+`IDELAYCTRL`，PHY 延迟校准单元锁不住、PHY 一直复位。修复方式见
+[ddr3-bringup.md](ddr3-bringup.md) 的"根因与修复"一节（`scripts/patch_mig_idelay_ref.py`）。
+排查过程中被排除的假设：
 
 | 假设 | 排除方式 |
 | --- | --- |
@@ -68,14 +70,8 @@ BASIC 授权不允许 `create_debug_core`，因此在 `rtl/ddr3_test_top.v` 中�
 | `sys_rst` 极性接反 | 生成代码 `RST_ACT_LOW = 0`，本设计驱动 `~rst_n`（正常工作时为 0 = 释放） |
 | DDR3 引脚错位 | 与核心板原理图逐一核对：BANK14（LED `B26/C26/D26`、复位 `E21`、晶振 `G22`）、BANK33（A1/A2/A4/A7/A9~A14、BA1、RAS、CKE、NRST）、BANK32（全部 DQS/DM）均吻合 |
 
-剩余两个可疑项：
-
-1. **输入时钟拓扑**。本次 MIG 生成的 `InputClkFreq = 500`（= 存储时钟 ÷1），
-   而厂商参考设计是 ÷4（800 MHz → 200 MHz）。当前实现为
-   50 MHz → MMCM ×20÷2 → 500 MHz → MIG 内部 MMCM，两级级联且放宽了专用时钟走线。
-   计划：重生成 MIG 使输入 = 125 MHz（500 ÷4），与参考拓扑同构。
-2. **板级供电**。DDR3L 的 1.35 V / 1.5 V、`DDR3_VREF`（约 0.75 V）、`DDR3_VTT`
-   （TPS51206 端接）实测值尚未测量。
+修复后实测：500 MHz（DDR3-1000）/ 4:1 下校准通过，读写自检 `error_flag` 恒 0，
+die 温度 41.3 °C。
 
 ## 四、环境约束（踩过的坑）
 

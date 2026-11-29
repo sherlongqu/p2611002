@@ -191,3 +191,70 @@ A1=AA7、A2=AC8、A4=W8、A7=AD8、A9=AA8、A10=W9、A11=Y7、A12=W10、A13=AB7�
 
 1. **输入时钟拓扑**：MIG 本次生成的 `InputClkFreq=500`（= 存储时钟 ÷1），而厂商原设计是 `InputClkFreq=200`（800 MHz ÷4）。本设计因此是 50 MHz → MMCM ×20÷2 → 500 MHz → MIG 内部 MMCM，两级级联且牺牲了专用时钟走线。建议重生成 MIG，令输入 = 125 MHz（500÷4），与厂商拓扑同构。
 2. **板级供电**：DDR3L 1.35 V/1.5 V、DDR3_VREF、DDR3_VTT（TPS51206）实测电压。
+
+
+## 根因与修复：IDELAYCTRL 的参考时钟（2026-11-29）
+
+### 现象
+
+``init_calib_complete`` 恒为 0，但 ``mmcm_locked = 1``、``ui_clk_sync_rst = 0``，
+即时钟锁定、控制器已出复位，只有 PHY 校准不完成。
+
+### 根因
+
+MIG 在 ``Reference Clock = Use System Clock`` 下生成的代码是：
+
+``````verilog
+generate if (REFCLK_TYPE == "USE_SYSTEM_CLOCK")
+  assign clk_ref_in = mmcm_clk;      // == sys_clk_i
+else
+  assign clk_ref_in = clk_ref_i;
+endgenerate
+``````
+
+也就是说它把**系统时钟直接送进 ``IDELAYCTRL``**（实例名就叫 ``u_idelayctrl_200``），
+因此该模式下 ``sys_clk`` 必须是 **200 MHz**。
+
+而 2026.2 的 MIG GUI 把输入时钟周期推导为"存储时钟周期 −1"
+（1250→1249、2000→1999、2500→2499），于是 IDELAYCTRL 拿到 800/500/400 MHz，
+而所有 ``IDELAYE2`` 的 ``REFCLK_FREQUENCY`` 是 200 MHz。bitgen 因此报 32 条：
+
+``````
+[Timing 38-469] The REFCLK pin of IDELAYCTRL .../u_idelayctrl_200 has a clock period
+of 2.000 ns (500 MHz) but IDELAYE2 ... has REFCLK_FREQUENCY of 200.000 MHz.
+``````
+
+IDELAYCTRL 锁不住 → PHY 一直处于复位 → ``init_calib_complete`` 永远不可能拉高。
+这解释了此前所有"引脚对、复位对、电压配置排除掉"却仍然不校准的现象。
+
+厂商参考工程之所以能用，是因为它的 ``mig_a.prj`` 是
+``TimePeriod 1250 / InputClkFreq 200 / 4:1``——输入正好是 200 MHz。
+
+### 修复
+
+``scripts/patch_mig_idelay_ref.py``（幂等，**每次在 GUI 里重新生成 IP 后都要重新执行**）：
+
+1. ``mig_7series_0_mig.v``：增加 ``input clk_200_ref``，并把
+   ``assign clk_ref_in = mmcm_clk;`` 改为 ``= clk_200_ref;``
+2. ``mig_7series_0.v``：把 ``clk_200_ref`` 透传到顶层
+3. ``rtl/ddr3_test_top.v``：MMCM 增加一路 ``CLKOUT1 = VCO/5 = 200 MHz``，接到该端口
+
+### 结果
+
+- critical warning：**32 → 0**
+- 时序：WNS **+0.631 ns** / WHS **+0.059 ns**，pulse-width 违规也清零
+- 上板实测（BSCANE2 状态字）：
+
+``````
+init_calib_complete : 1        <- DDR3 校准通过
+app_rdy             : 1        <- 控制器接收命令
+rw state            : 1(写) -> 3(读) 循环
+error_flag          : 0        <- 读写比对无错
+device_temp         : 41.3 C   <- MIG 内部 XADC 正常
+``````
+
+### 结论
+
+DDR3L 校准与厂商读写自检在 500 MHz（DDR3-1000, 4:1）下通过。
+更换电源、VCCAUX_IO、复位极性、引脚等此前的排查对象均与本次故障无关，
+真正的阻塞点是 MIG 的 IDELAY 参考时钟配置。

@@ -1,6 +1,6 @@
 // DDR3 bring-up top: 50 MHz board clock -> MMCM -> 500 MHz -> MIG -> vendor RW test.
-// The regenerated MIG asks for sys_clk_i = 500 MHz (mig_a.prj: InputClkFreq 500),
-// i.e. its internal MMCM runs x4 /2 -> 1 GHz VCO -> 500 MHz PHY + 125 MHz controller.
+// The regenerated MIG asks for sys_clk_i = 500 MHz (Summary: Input Clock Period 1999 ps),
+// its internal MMCM runs x4 /2 -> 1000 MHz VCO -> 500 MHz PHY, 125 MHz ctrl, 200 MHz ref.
 //
 // LEDs: led[0]=~mmcm_locked, led[1]=~init_calib_complete, led[2]=error_flag
 //       (all active-high: LED on = mmcm unlocked / DDR3 not calibrated / R/W mismatch)
@@ -30,6 +30,7 @@ module ddr3_test_top (
 
     // ---------------------------------------------------------------- clocks
     wire clk_500m;
+    wire clk_200_ref;   // IDELAYCTRL reference (must be 200 MHz)
     wire mmcm_fb;
     wire mmcm_locked;
 
@@ -38,11 +39,13 @@ module ddr3_test_top (
         .CLKIN1_PERIOD      (20.0),     // 50 MHz
         .DIVCLK_DIVIDE      (1),
         .CLKFBOUT_MULT_F    (20.0),     // VCO = 1000 MHz
-        .CLKOUT0_DIVIDE_F   (2.0),      // 500 MHz
+        .CLKOUT0_DIVIDE_F   (2.0),      // 500 MHz -> MIG sys_clk
+        .CLKOUT1_DIVIDE     (5),        // 200 MHz -> MIG IDELAYCTRL ref
         .CLKOUT0_DUTY_CYCLE (0.5),
         .STARTUP_WAIT       ("FALSE")
     ) u_mmcm_500m (
         .CLKOUT0  (clk_500m),
+        .CLKOUT1  (clk_200_ref),
         .CLKFBOUT (mmcm_fb),
         .CLKFBIN  (mmcm_fb),
         .CLKIN1   (clk_50m),
@@ -127,6 +130,7 @@ module ddr3_test_top (
         .app_wdf_mask        (32'd0),
         .device_temp         (device_temp),
                                                 .sys_clk_i           (clk_500m),
+        .clk_200_ref         (clk_200_ref),
         .sys_rst             (~rst_n)
     );
 
