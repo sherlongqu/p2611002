@@ -34,6 +34,7 @@ MAGIC = 0xC
 
 class XVC:
     def __init__(self, host, port):
+        self._selected = False
         self.s = socket.create_connection((host, port), timeout=30)
         self.s.sendall(b"getinfo:")
         self.info = self._rx(20).decode(errors="replace").strip()
@@ -79,16 +80,25 @@ class XVC:
     def pack(bits):
         return sum(b << k for k, b in enumerate(bits))
 
-    def status(self):
+    def select(self):
+        # Selecting the instruction once and then running back-to-back DR scans is
+        # both faster and, more importantly, correct: resetting the TAP between
+        # scans corrupts the data (measured: 699 mangled bytes vs 1529 clean ones
+        # for the same help output).
         self.reset()
         self.shift_ir(USER)
+        self._selected = True
+
+    def status(self):
+        if not self._selected:
+            self.select()
         return self.pack(self.shift_dr(0, 32))
 
     def command(self, value):
         # 256-bit wide shift register: a short write would leave the host bits in
         # the upper half and the command would never be decoded.
-        self.reset()
-        self.shift_ir(USER)
+        if not self._selected:
+            self.select()
         self.shift_dr(value, 256)
 
     def wait_rx_idle(self, timeout=2.0):
@@ -180,6 +190,7 @@ def main():
     j = XVC(host, port)
     print("# bridge: %s" % j.info, file=sys.stderr)
 
+    j.select()
     st = j.status()
     if (st >> 24) & 0xFF != MAGIC:
         print("# no console found (magic 0x%02X) - is the LiteX bitstream loaded?"

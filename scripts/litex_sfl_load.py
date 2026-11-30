@@ -30,7 +30,7 @@ SFL_MAGIC_ACK = b"z6IHG7cYDID6o\n"
 SFL_CMD_LOAD = 0x01
 SFL_CMD_JUMP = 0x02
 MAX_PAYLOAD = 255
-DATA_PER_FRAME = MAX_PAYLOAD - 4
+DATA_PER_FRAME = MAX_PAYLOAD - 4  # overridden by --chunk
 
 ACK_OK = ord("K")
 ACK_CRC = ord("C")
@@ -149,13 +149,14 @@ class SFL:
             return False
         return True
 
-    def upload(self, path, address, outstanding=1):
+    def upload(self, path, address, chunk=DATA_PER_FRAME):
         size = os.path.getsize(path)
+        per_frame = chunk
         sent = 0
         t0 = time.time()
         with open(path, "rb") as f:
             while True:
-                chunk = f.read(DATA_PER_FRAME)
+                chunk = f.read(per_frame)
                 if not chunk:
                     break
                 payload = address.to_bytes(4, "big") + chunk
@@ -163,7 +164,7 @@ class SFL:
                     return False
                 sent += len(chunk)
                 address += len(chunk)
-                if self.verbose and (sent % (64 * 1024) < DATA_PER_FRAME or sent == size):
+                if self.verbose and (sent % (64 * 1024) < per_frame or sent == size):
                     rate = sent / max(1e-6, time.time() - t0) / 1024
                     print("  %-20s %6.1f%%  %7.1f KiB/s" %
                           (os.path.basename(path), 100.0 * sent / size, rate), flush=True)
@@ -180,6 +181,8 @@ def main():
     ap.add_argument("--map", action="append", default=[], metavar="FILE=ADDR",
                     help="image and load address, in load order")
     ap.add_argument("--jump", default=None, help="entry address (default: last image)")
+    ap.add_argument("--chunk", type=int, default=DATA_PER_FRAME,
+                    help="data bytes per SFL frame (default 251)")
     ap.add_argument("--no-jump", action="store_true")
     ap.add_argument("--start", action="store_true",
                     help="send the 'serialboot' command to the BIOS first")
@@ -223,7 +226,7 @@ def main():
 
     for name, addr in images:
         print("# %s -> 0x%08X (%d bytes)" % (name, addr, os.path.getsize(name)))
-        if not sfl.upload(name, addr):
+        if not sfl.upload(name, addr, chunk=args.chunk):
             sys.exit("# upload failed")
 
     if args.no_jump:

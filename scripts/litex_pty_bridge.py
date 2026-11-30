@@ -22,6 +22,7 @@ from litex_jtag_console import XVC  # noqa: E402
 
 def main():
     j = XVC("127.0.0.1", 2542)
+    j.select()      # keep USER selected; per-scan TAP resets corrupt the stream
     master, slave = pty.openpty()
     print(os.ttyname(slave), flush=True)
     print("# bridge: %s" % j.info, file=sys.stderr)
