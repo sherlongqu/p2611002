@@ -14,11 +14,14 @@ Protocol (USER2, IR 0x03 by default):
     shift bit0=0               -> re-arm
 
 usage:
-    python scripts/litex_jtag_console.py --timeout 30
-    python scripts/litex_jtag_console.py --send "help\\n" --timeout 10
+    python scripts/litex_jtag_console.py --interactive     # live shell (Ctrl-C quits)
+    python scripts/litex_jtag_console.py --timeout 30      # just watch
+    python scripts/litex_jtag_console.py --send "help\\r" --timeout 10
 
 exit code 0 if anything was received.
 """
+import os
+import select as _select
 import socket
 import struct
 import sys
@@ -82,10 +85,44 @@ class XVC:
         return self.pack(self.shift_dr(write, 32))
 
 
+def interactive(j):
+    """Live shell: forward keystrokes, print whatever the BIOS sends back."""
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    tty.setraw(fd)
+    print("# interactive - Ctrl-C to quit", file=sys.stderr)
+    try:
+        while True:
+            r, _, _ = _select.select([fd], [], [], 0.01)
+            if r:
+                ch = os.read(fd, 1)
+                if ch == b"\x03":
+                    break
+                for b in ch:
+                    j.word(2 | (b << 8))
+                    time.sleep(0.01)
+            st = j.word(0)
+            if (st >> 8) & 1:
+                sys.stdout.write(chr(st & 0xFF))
+                sys.stdout.flush()
+                j.word(1)
+                j.word(0)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        print("", file=sys.stderr)
+    return 0
+
+
 def main():
     host, port = HOST_PORT
     timeout = 30.0
     to_send = b""
+    do_interactive = False
     args = sys.argv[1:]
     i = 0
     while i < len(args):
@@ -101,6 +138,8 @@ def main():
                 timeout = float(v)
             else:
                 to_send = v.encode().decode("unicode_escape").encode("latin-1")
+        elif a == "--interactive":
+            do_interactive = True
         else:
             sys.exit("unknown argument %r" % a)
         i += 1
@@ -116,6 +155,9 @@ def main():
 
     # Push bytes to the CPU: bit1 = push, bits[15:8] = data. The SoC latches the
     # byte, hands it to the UART receive FIFO and holds it until accepted.
+    if do_interactive:
+        return interactive(j)
+
     for b in to_send:
         j.word(2 | (b << 8))
         time.sleep(0.02)
