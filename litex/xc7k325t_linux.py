@@ -21,6 +21,7 @@ from litex.gen import *
 from litex.build.generic_platform import *
 from litex.build.xilinx import Xilinx7SeriesPlatform
 from litex.soc.cores.clock import S7MMCM, S7IDELAYCTRL
+from litex.soc.cores.jtag import XilinxJTAG
 from litex.soc.cores.led import LedChaser
 from litex.soc.integration.soc_core import SoCCore
 from litex.soc.integration.builder import Builder
@@ -59,11 +60,11 @@ _io = [
             "AB15 AC14 AA18 AA14 AB16 AB14 AA17 AD14 "
             "AC19 AD19 AD18 AA19 AC17 AA20 AC18 AB17 "
             "Y17  V16  V17  W14  W15  W16  V19  V18"),
-            IOStandard("SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
+            IOStandard("SSTL15_T_DCI")),
         Subsignal("dqs_p",   Pins("AE18 Y15 AD20 W18"),
-            IOStandard("DIFF_SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
+            IOStandard("DIFF_SSTL15_T_DCI")),
         Subsignal("dqs_n",   Pins("AF18 Y16 AE20 W19"),
-            IOStandard("DIFF_SSTL15_T_DCI"), Misc("IN_TERM=UNTUNED_SPLIT_40")),
+            IOStandard("DIFF_SSTL15_T_DCI")),
         Subsignal("clk_p",   Pins("AA9"), IOStandard("DIFF_SSTL15")),
         Subsignal("clk_n",   Pins("AB9"), IOStandard("DIFF_SSTL15")),
         Subsignal("cke",     Pins("Y10"),  IOStandard("SSTL15")),
@@ -106,6 +107,124 @@ class _CRG(LiteXModule):
         self.idelayctrl = S7IDELAYCTRL(self.cd_idelay)
 
 
+class JtagDiag(LiteXModule):
+    """Diagnostic register on a private JTAG chain (USER2 by default).
+
+    The LiteX JTAG UART needs a multi-phase host protocol, so this exposes a plain
+    32-bit shift register that a simple XVC client can read:
+
+        sel 0 : sys-domain cycle counter (advances => clock domain alive)
+        sel 1 : UART CSR write strobes (advances => CPU writes the console)
+        sel 2 : {tag 0x5, cpu_rst, sys_rst, tx_fifo.ready, tx_fifo.valid, pll.locked}
+        sel 3 : peripheral-bus transaction count (advances => the CPU executes)
+
+    Selector = low 2 bits of the shifted-in word, latched on Update-DR; the value
+    is returned by the next DR access. Deliberately slice-free: migen's slice
+    lowering rejects the usual Cat(sr[1:], tdi) idiom here.
+    """
+    def __init__(self, platform, pll_locked, uart, cpu_pbus=None,
+                 sys_rst=None, cpu_rst=None, chain=2):
+        jtag = XilinxJTAG(primitive="BSCANE2", chain=chain, platform=platform)
+        self.jtag = jtag
+
+        cycles   = Signal(32)
+        tx_bytes = Signal(32)
+        pbus_cnt = Signal(32)
+        status   = Signal(32)
+        mux      = Signal(32)
+        sr       = Signal(32)
+        sel      = Signal(2)
+
+        self.sync += cycles.eq(cycles + 1)
+        # With a PHY attached, uart.sink is the RX path; the CPU's console
+        # writes show up as uart._rxtx.wr_stb (CSR write into the TX FIFO).
+        self.sync += If(uart._rxtx.wr_stb, tx_bytes.eq(tx_bytes + 1))
+        if cpu_pbus is not None:
+            self.sync += If(cpu_pbus.cyc & cpu_pbus.stb, pbus_cnt.eq(pbus_cnt + 1))
+        self.comb += status.eq((0x5 << 8)
+                               | (uart.tx_fifo.source.ready << 2)
+                               | (uart.tx_fifo.source.valid << 1)
+                               | pll_locked)
+        self.comb += [
+            status[3].eq(sys_rst if sys_rst is not None else 0),
+            status[4].eq(cpu_rst if cpu_rst is not None else 0),
+        ]
+
+        # "sel" selects which value the next capture returns.
+        self.sync.jtag += [
+            If(sel == 0,
+                mux.eq(cycles)
+            ).Elif(sel == 1,
+                mux.eq(tx_bytes)
+            ).Else(
+                mux.eq(status)
+            )
+        ]
+        self.sync.jtag += [
+            If(sel == 3, mux.eq(pbus_cnt))
+        ]
+        self.sync.jtag += [
+            If(jtag.capture,
+                sr.eq(mux)
+            ).Elif(jtag.shift,
+                sr.eq((sr >> 1) | (jtag.tdi << 31))
+            )
+        ]
+        self.sync.jtag += If(jtag.update, sel.eq(sr & 0x3))
+        self.comb += jtag.tdo.eq(sr & 1)
+
+
+class JtagConsole(LiteXModule):
+    """Console over JTAG with proper flow control.
+
+    Taps the UART transmit *stream* (uart.source) rather than the CSR write
+    strobe: without backpressure the 16-byte UART TX FIFO fills (its normal
+    consumer, LiteX's JTAGPHY, never drains) and the firmware blocks inside
+    uart_putc's txfull poll after a dozen characters.
+
+        status word: [31:24] magic 0xC, [8] byte_ready, [7:0] last byte
+        host writes bit0=1 on Update-DR to consume the byte, then 0 to re-arm
+        the edge detector.
+    """
+    def __init__(self, platform, uart, chain=2):
+        jtag = XilinxJTAG(primitive="BSCANE2", chain=chain, platform=platform)
+        self.jtag = jtag
+
+        data  = Signal(8)
+        valid = Signal()
+        cons_toggle = Signal()          # jtag domain
+        s1 = Signal(); s2 = Signal(); s3 = Signal()
+
+        # Accept a byte into the one-entry slot; release the next one once the
+        # host has consumed what is there.
+        self.comb += uart.source.ready.eq(~valid)
+        self.sync += [
+            s1.eq(cons_toggle),
+            s2.eq(s1),
+            s3.eq(s2),
+            If(uart.source.valid & ~valid,
+                data.eq(uart.source.data),
+                valid.eq(1)
+            ).Elif(s2 & ~s3,        # rising edge only: the host's "re-arm" write
+                valid.eq(0)         # must not consume a second byte
+            ),
+        ]
+
+        status = Signal(32)
+        self.comb += status.eq((0xC << 24) | (valid << 8) | data)
+
+        sr = Signal(32)
+        self.sync.jtag += [
+            If(jtag.capture,
+                sr.eq(status)
+            ).Elif(jtag.shift,
+                sr.eq((sr >> 1) | (jtag.tdi << 31))
+            )
+        ]
+        self.sync.jtag += If(jtag.update, cons_toggle.eq(sr & 1))
+        self.comb += jtag.tdo.eq(sr & 1)
+
+
 class BaseSoC(SoCCore):
     def __init__(self, sys_clk_freq=int(100e6), with_ddr3=False, **kwargs):
         platform = Platform()
@@ -136,15 +255,36 @@ class BaseSoC(SoCCore):
             sys_clk_freq = sys_clk_freq,
         )
 
+        self.console = JtagConsole(
+            platform = platform,
+            uart     = self.uart,
+            chain    = 2,     # chain 2 is the one that reliably answers reads here
+        )
+
+        self.diag = JtagDiag(
+            platform   = platform,
+            pll_locked = self.crg.pll.locked,
+            uart       = self.uart,
+            cpu_pbus   = getattr(self.cpu, "pbus", None),
+            sys_rst    = ResetSignal("sys"),
+            cpu_rst    = getattr(self.cpu, "reset", None),
+            chain      = 3,
+        )
+
 
 def main():
     parser = argparse.ArgumentParser(description="XC7K325T RISC-V Linux SoC")
     parser.add_argument("--build", action="store_true", help="Build Vivado bitstream")
     parser.add_argument("--with-ddr3", action="store_true", help="Enable 1GB DDR3L (requires Bank 32/33 pins)")
     parser.add_argument("--sys-clk-freq", default=100e6, type=float)
+    parser.add_argument("--mini-rom", default=None,
+                        help="use this binary as the ROM image instead of the LiteX BIOS")
     args = parser.parse_args()
 
-    soc = BaseSoC(sys_clk_freq=int(args.sys_clk_freq), with_ddr3=args.with_ddr3)
+    kwargs = {}
+    if args.mini_rom:
+        kwargs["integrated_rom_init"] = os.path.abspath(args.mini_rom)
+    soc = BaseSoC(sys_clk_freq=int(args.sys_clk_freq), with_ddr3=args.with_ddr3, **kwargs)
     builder = Builder(soc, output_dir="build/litex", csr_json="build/litex/csr.json")
     builder.build(run=args.build)
 

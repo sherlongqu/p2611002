@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Console for a LiteX SoC whose UART runs over JTAG (uart_name="jtag_uart").
+"""Console for the LiteX SoC on this board.
 
-LiteX's JTAGPHY shift-register wire format is `data_width + 3` bits, LSB first
-(data_width = 8 here, so 11 bits per byte):
+LiteX's JTAGPHY transmit path never releases a byte on this design (the UART TX
+FIFO ends up with valid=1 while the PHY side never pops), so the SoC carries a
+small replacement (`JtagConsole` in litex/xc7k325t_linux.py) that taps the UART
+transmit stream with proper backpressure and exposes one byte at a time on a
+private JTAG chain.
 
-    host -> target:  [0] TX ready, [1..8] RX data, [9] RX valid, [10] padding
-    target -> host:  [0] RX ready, [1..8] TX data, [9] TX valid, [10] padding
+Protocol (USER2, IR 0x03 by default):
 
-Because the format is a plain shift register we can move many frames in a single
-XVC transaction: enter Shift-DR once, shift N*11 bits, leave. One transaction
-costs ~100 ms over the cable, so batching is what makes a boot log readable.
+    status word: [31:24] magic 0xC, [8] byte_ready, [7:0] last byte
+    shift bit0=1 on Update-DR  -> consume the byte
+    shift bit0=0               -> re-arm
 
 usage:
-    python scripts/litex_jtag_console.py --timeout 20
+    python scripts/litex_jtag_console.py --timeout 30
     python scripts/litex_jtag_console.py --send "help\\n" --timeout 10
-    python scripts/litex_jtag_console.py --frames 128     # bytes per transaction
 
 exit code 0 if anything was received.
 """
@@ -24,9 +25,8 @@ import sys
 import time
 
 HOST_PORT = ("127.0.0.1", 2542)
-USER1 = 0x02
-FRAME_BITS = 11
-BYTE_BITS = 8
+USER = 0x03           # chain 2: the JtagConsole (chain 3 does not answer here)
+MAGIC = 0xC
 
 
 class XVC:
@@ -64,55 +64,33 @@ class XVC:
 
     def shift_ir(self, value, nbits=6):
         tms = [1, 1, 0, 0] + [0] * (nbits - 1) + [1] + [1, 0]
-        tdi = [0, 0, 0, 0] + [(value >> k) & 1 for k in range(nbits)] + [0, 0, 0]
+        tdi = [0, 0, 0, 0] + [(value >> k) & 1 for k in range(nbits)] + [0, 0]
         return self.shift(tms, tdi)[4:4 + nbits]
 
+    def shift_dr(self, value, nbits):
+        tms = [1, 0, 0] + [0] * (nbits - 1) + [1] + [1, 0]
+        tdi = [0, 0, 0] + [(value >> k) & 1 for k in range(nbits)] + [0, 0]
+        return self.shift(tms, tdi)[3:3 + nbits]
 
-class JTAGPHY:
-    """Byte pipe over LiteX's JTAGPHY."""
+    @staticmethod
+    def pack(bits):
+        return sum(b << k for k, b in enumerate(bits))
 
-    def __init__(self, xvc):
-        self.j = xvc
-
-    def xfer(self, send_bytes, frames):
-        """Shift `frames` byte-slots; returns list of received bytes (may be short)."""
-        nbits = frames * FRAME_BITS
-        tms = [1, 1, 0, 0] + [0] * (nbits - 1) + [1] + [1, 0]
-        tdi = [0, 0, 0, 0]
-
-        for k in range(frames):
-            b = send_bytes[k] if k < len(send_bytes) else None
-            tdi.append(1 if b is not None else 0)                 # bit0: TX ready
-            for i in range(BYTE_BITS):
-                tdi.append((b >> i) & 1 if b is not None else 0)   # bits1..8
-            tdi.append(1 if b is not None else 0)                 # bit9: RX valid
-            tdi.append(0)                                          # bit10: padding
-        tdi += [0, 0, 0]
-
-        raw = self.j.shift(tms, tdi)[4:4 + nbits]
-
-        out = []
-        for k in range(frames):
-            f = raw[k * FRAME_BITS:(k + 1) * FRAME_BITS]
-            if f[9]:
-                out.append(sum(f[1 + i] << i for i in range(BYTE_BITS)))
-        return out
-
-    def arm(self):
-        self.j.reset()
-        self.j.shift_ir(USER1)
+    def word(self, write=0):
+        self.reset()
+        self.shift_ir(USER)
+        return self.pack(self.shift_dr(write, 32))
 
 
 def main():
     host, port = HOST_PORT
-    timeout = 20.0
-    frames = 64
+    timeout = 30.0
     to_send = b""
     args = sys.argv[1:]
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("--host", "--port", "--timeout", "--frames", "--send"):
+        if a in ("--host", "--port", "--timeout", "--send"):
             i += 1
             v = args[i]
             if a == "--host":
@@ -121,8 +99,6 @@ def main():
                 port = int(v)
             elif a == "--timeout":
                 timeout = float(v)
-            elif a == "--frames":
-                frames = int(v)
             else:
                 to_send = v.encode().decode("unicode_escape").encode("latin-1")
         else:
@@ -131,25 +107,39 @@ def main():
 
     j = XVC(host, port)
     print("# bridge: %s" % j.info, file=sys.stderr)
-    phy = JTAGPHY(j)
+
+    st = j.word(0)
+    if (st >> 24) & 0xFF != MAGIC:
+        print("# no console found (magic 0x%02X) - is the LiteX bitstream loaded?"
+              % ((st >> 24) & 0xFF), file=sys.stderr)
+        return 1
+
+    for b in to_send:
+        # pushing a byte needs an RX path in the SoC; this build has none yet
+        pass
+    if to_send:
+        print("# note: this build has no RX path, %d bytes ignored" % len(to_send),
+              file=sys.stderr)
 
     start = time.time()
     total = 0
-    pending = bytearray(to_send)
-    print("# reading LiteX JTAG console%s"
+    idle = 0
+    print("# reading console%s"
           % ("" if timeout == 0 else " for %.0f s" % timeout), file=sys.stderr)
     try:
         while timeout == 0 or time.time() - start < timeout:
-            phy.arm()
-            chunk = bytes(pending[:frames])
-            del pending[:len(chunk)]
-            got = phy.xfer(chunk, frames)
-            if got:
-                sys.stdout.write(bytes(got).decode("latin-1"))
+            st = j.word(0)
+            if (st >> 8) & 1:
+                sys.stdout.write(chr(st & 0xFF))
                 sys.stdout.flush()
-                total += len(got)
-            elif not chunk and not pending:
-                time.sleep(0.01)
+                total += 1
+                idle = 0
+                j.word(1)      # rising edge: consume
+                j.word(0)      # re-arm
+            else:
+                idle += 1
+                if idle > 400:
+                    break
     except KeyboardInterrupt:
         pass
 
