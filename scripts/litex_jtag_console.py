@@ -79,10 +79,46 @@ class XVC:
     def pack(bits):
         return sum(b << k for k, b in enumerate(bits))
 
-    def word(self, write=0):
+    def status(self):
         self.reset()
         self.shift_ir(USER)
-        return self.pack(self.shift_dr(write, 32))
+        return self.pack(self.shift_dr(0, 32))
+
+    def command(self, value):
+        # 256-bit wide shift register: a short write would leave the host bits in
+        # the upper half and the command would never be decoded.
+        self.reset()
+        self.shift_ir(USER)
+        self.shift_dr(value, 256)
+
+    def wait_rx_idle(self, timeout=2.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if not (self.status() >> 9) & 1:
+                return True
+        return False
+
+    def burst(self, data, size=30):
+        for i in range(0, len(data), size):
+            chunk = data[i:i + size]
+            self.wait_rx_idle()
+            value = 0xB0 | (len(chunk) << 8)
+            for k, b in enumerate(chunk):
+                value |= b << (16 + 8 * k)
+            self.command(value)
+
+    def consume(self):
+        self.command(0x01)
+
+    def read_byte(self, timeout=1.0):
+        import time as _t
+        t0 = _t.time()
+        while _t.time() - t0 < timeout:
+            st = self.status()
+            if (st >> 8) & 1:
+                self.consume()
+                return st & 0xFF
+        return None
 
 
 def interactive(j):
@@ -101,15 +137,12 @@ def interactive(j):
                 ch = os.read(fd, 1)
                 if ch == b"\x03":
                     break
-                for b in ch:
-                    j.word(2 | (b << 8))
-                    time.sleep(0.01)
-            st = j.word(0)
+                j.burst(ch)
+            st = j.status()
             if (st >> 8) & 1:
                 sys.stdout.write(chr(st & 0xFF))
                 sys.stdout.flush()
-                j.word(1)
-                j.word(0)
+                j.consume()
     except KeyboardInterrupt:
         pass
     finally:
@@ -147,7 +180,7 @@ def main():
     j = XVC(host, port)
     print("# bridge: %s" % j.info, file=sys.stderr)
 
-    st = j.word(0)
+    st = j.status()
     if (st >> 24) & 0xFF != MAGIC:
         print("# no console found (magic 0x%02X) - is the LiteX bitstream loaded?"
               % ((st >> 24) & 0xFF), file=sys.stderr)
@@ -158,9 +191,7 @@ def main():
     if do_interactive:
         return interactive(j)
 
-    for b in to_send:
-        j.word(2 | (b << 8))
-        time.sleep(0.02)
+    j.burst(to_send)
     if to_send:
         print("# pushed %d bytes" % len(to_send), file=sys.stderr)
 
@@ -171,14 +202,13 @@ def main():
           % ("" if timeout == 0 else " for %.0f s" % timeout), file=sys.stderr)
     try:
         while timeout == 0 or time.time() - start < timeout:
-            st = j.word(0)
+            st = j.status()
             if (st >> 8) & 1:
                 sys.stdout.write(chr(st & 0xFF))
                 sys.stdout.flush()
                 total += 1
                 idle = 0
-                j.word(1)      # rising edge: consume
-                j.word(0)      # re-arm
+                j.consume()
             else:
                 idle += 1
                 if idle > 400:

@@ -36,7 +36,7 @@ make -C "$WORK_DIR/opensbi" \
     CROSS_COMPILE="$CROSS_COMPILE" \
     PLATFORM=generic \
     PLATFORM_RISCV_XLEN=32 \
-    PLATFORM_RISCV_ISA=rv32ima \
+    PLATFORM_RISCV_ISA=rv32imazicsr_zifencei \
     FW_FDT_PATH="$WORK_DIR/rv32.dtb" \
     -j"$JOBS"
 cp "$WORK_DIR/opensbi/build/platform/generic/firmware/fw_jump.bin" "$WORK_DIR/opensbi.bin"

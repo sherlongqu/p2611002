@@ -176,35 +176,33 @@ class JtagDiag(LiteXModule):
 
 
 class JtagConsole(LiteXModule):
-    """Console over JTAG with proper flow control.
+    """Console over JTAG with a wide burst path.
 
-    Taps the UART transmit *stream* (uart.source) rather than the CSR write
-    strobe: without backpressure the 16-byte UART TX FIFO fills (its normal
-    consumer, LiteX's JTAGPHY, never drains) and the firmware blocks inside
-    uart_putc's txfull poll after a dozen characters.
+    LiteX's JTAGPHY transmit path never releases a byte here, so this taps the
+    UART streams directly. One byte per 32-bit DR scan costs ~0.86 ms, which is
+    far too slow to load a 29 MB kernel image; a 256-bit scan costs only 0.67 ms,
+    so the downlink carries 30 bytes per transaction instead.
 
-        status word: [31:24] magic 0xC, [9] rx_busy, [8] byte_ready, [7:0] byte
-        host writes bit0=1 on Update-DR to consume the byte, then 0 to re-arm
-        the edge detector.
+        host -> target, 256-bit word, LSB first:
+            bits[7:0]  command: 0x01 = consume one TX byte
+                                0xB0 = burst push
+            bits[15:8] burst length (0..30)
+            bits[255:16] burst data, byte 0 in the low 8 bits
+
+        target -> host, low 32 bits of the capture:
+            [31:24] magic 0xC, [9] rx_busy, [8] byte_ready, [7:0] byte
     """
+    BURST_BYTES = 30
+
     def __init__(self, platform, uart, chain=2):
         jtag = XilinxJTAG(primitive="BSCANE2", chain=chain, platform=platform)
         self.jtag = jtag
 
+        # --- target -> host -------------------------------------------------
         data  = Signal(8)
         valid = Signal()
-        cons_toggle = Signal()          # jtag domain
+        cons_toggle = Signal()
         s1 = Signal(); s2 = Signal(); s3 = Signal()
-
-        # Accept a byte into the one-entry slot; release the next one once the
-        # host has consumed what is there.
-        # Host -> CPU: latch the byte in the JTAG domain, hand it over with a
-        # toggle, and hold it on uart.sink until the UART accepts it.
-        rx_data_j = Signal(8)
-        rx_push_t = Signal()            # jtag domain
-        r1 = Signal(); r2 = Signal(); r3 = Signal()
-        rx_data  = Signal(8)
-        rx_valid = Signal()
 
         self.comb += uart.source.ready.eq(~valid)
         self.sync += [
@@ -214,43 +212,61 @@ class JtagConsole(LiteXModule):
             If(uart.source.valid & ~valid,
                 data.eq(uart.source.data),
                 valid.eq(1)
-            ).Elif(s2 & ~s3,        # rising edge only: the host's "re-arm" write
-                valid.eq(0)         # must not consume a second byte
+            ).Elif(s2 ^ s3,        # the toggle flips once per consume
+                valid.eq(0)
             ),
         ]
 
+        # --- host -> target, wide burst -------------------------------------
+        burst_data_j = Signal(8 * self.BURST_BYTES)
+        burst_len_j  = Signal(5)
+        burst_req_j  = Signal()
+        burst_data   = Signal(8 * self.BURST_BYTES)
+        burst_len    = Signal(5)
+        busy         = Signal()
+        b1 = Signal(); b2 = Signal(); b3 = Signal()
+
         self.sync += [
-            r1.eq(rx_push_t),
-            r2.eq(r1),
-            r3.eq(r2),
-            If(r2 ^ r3,             # either edge: the push toggle flips per byte
-                rx_data.eq(rx_data_j),
-                rx_valid.eq(1)
-            ).Elif(uart.sink.valid & uart.sink.ready,
-                rx_valid.eq(0)
+            b1.eq(burst_req_j),
+            b2.eq(b1),
+            b3.eq(b2),
+            If(b2 ^ b3,
+                burst_data.eq(burst_data_j),
+                burst_len.eq(burst_len_j),
+                busy.eq(1)
+            ).Elif(busy & uart.sink.ready,
+                If(burst_len == 1,
+                    busy.eq(0)
+                ),
+                burst_data.eq(burst_data >> 8),
+                burst_len.eq(burst_len - 1)
             ),
         ]
         self.comb += [
-            uart.sink.valid.eq(rx_valid),
-            uart.sink.data.eq(rx_data),
+            uart.sink.valid.eq(busy),
+            uart.sink.data.eq(burst_data & 0xFF),
         ]
 
+        # --- JTAG domain ----------------------------------------------------
         status = Signal(32)
-        self.comb += status.eq((0xC << 24) | (rx_valid << 9) | (valid << 8) | data)
+        self.comb += status.eq((0xC << 24) | (busy << 9) | (valid << 8) | data)
 
-        sr = Signal(32)
+        sr = Signal(256)
         self.sync.jtag += [
             If(jtag.capture,
                 sr.eq(status)
             ).Elif(jtag.shift,
-                sr.eq((sr >> 1) | (jtag.tdi << 31))
+                sr.eq((sr >> 1) | (jtag.tdi << 255))
             )
         ]
         self.sync.jtag += If(jtag.update,
-            cons_toggle.eq(sr & 1),
-            If(sr & 2,                       # bit1: push a byte to the CPU
-                rx_data_j.eq((sr >> 8) & 0xFF),
-                rx_push_t.eq(~rx_push_t)
+            If((sr & 0xFF) == 0x01,
+                cons_toggle.eq(~cons_toggle)
+            ),
+            If((sr & 0xFF) == 0xB0,
+                burst_data_j.eq(sr >> 16),
+                burst_len_j.eq((sr >> 8) & 0x1F),
+                burst_req_j.eq(~burst_req_j)
             )
         )
         self.comb += jtag.tdo.eq(sr & 1)
