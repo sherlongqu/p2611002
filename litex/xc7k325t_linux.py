@@ -2,11 +2,16 @@
 """
 LiteX Linux-Capable SoC Target for XC7K325T-2FFG676 Core Board
 Generates VexRiscv-SMP (RV32IMA + Sv32 MMU) + 1GB DDR3L (2x MT41K256M16TW-107:P)
-+ LiteUART + Vivado Project + Linux Device Tree (rv32.dts).
++ JTAG UART (console over the CH347 chain, no pins needed) + Vivado sources
++ Linux Device Tree (rv32.dts).
+
+Console: uart_name="jtag_uart" instantiates LiteX's JTAGPHY on BSCANE2 USER1.
+The wire format is data_width + 3 bits LSB first, so a small host tool can drive
+it over the same XVC bridge used for programming (see scripts/litex_jtag_console.py).
 
 Usage:
-  1. Fill in the Bank 32/33 DDR3L pins in `_io["ddram"]` and carrier UART pins in `_io["serial"]`.
-  2. Run: python3 litex/xc7k325t_linux.py --with-ddr3 --build
+  python3 litex/xc7k325t_linux.py --with-ddr3           # generate sources only
+  python3 litex/xc7k325t_linux.py --with-ddr3 --build   # also run Vivado (needs it installed)
 """
 
 import os
@@ -15,11 +20,19 @@ from migen import *
 from litex.gen import *
 from litex.build.generic_platform import *
 from litex.build.xilinx import Xilinx7SeriesPlatform
-from litex.soc.cores.clock import S7MMCM
+from litex.soc.cores.clock import S7MMCM, S7IDELAYCTRL
 from litex.soc.cores.led import LedChaser
 from litex.soc.integration.soc_core import SoCCore
 from litex.soc.integration.builder import Builder
 from litedram.modules import MT41K256M16
+
+# Route main RAM through the Wishbone/L2 path: VexRiscv-SMP's native LiteDRAM
+# interface needs byte write enables that this PHY does not expose the way it
+# expects (LiteX raises exactly that error), and the pre-generated netlist set
+# only ships Ldw16/32/64/128, not the 256-bit port our 32-bit DDR3 would use.
+# Wishbone uses the ``..._Ood_Wm`` netlist, which is present.
+from litex.soc.cores.cpu import vexriscv_smp as _vxsmp
+_vxsmp.VexRiscvSMP.wishbone_memory = True
 from litedram.phy import s7ddrphy
 
 _io = [
@@ -27,12 +40,7 @@ _io = [
     ("cpu_reset_n", 0, Pins("E21"), IOStandard("LVCMOS33")),
     ("user_led", 0, Pins("B26 C26 D26"), IOStandard("LVCMOS33")),
 
-    # TODO: Replace with your carrier board UART pins (via FPC1/FPC2)
-    ("serial", 0,
-        Subsignal("tx", Pins("A20")),
-        Subsignal("rx", Pins("B20")),
-        IOStandard("LVCMOS33"),
-    ),
+    # No UART pins: the console runs over JTAG (uart_name="jtag_uart").
 
     # Complete DDR3L pins (Bank 32 DQ/DQS/DM + Bank 33 ADDR/BA/CTRL) verified from schematic
     ("ddram", 0,
@@ -104,6 +112,7 @@ class BaseSoC(SoCCore):
         SoCCore.__init__(self, platform, sys_clk_freq,
             cpu_type            = "vexriscv_smp",
             cpu_variant         = "linux",
+            uart_name           = "jtag_uart",
             integrated_rom_size = 0x10000,
             **kwargs
         )
