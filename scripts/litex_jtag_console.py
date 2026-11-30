@@ -114,12 +114,13 @@ def main():
               % ((st >> 24) & 0xFF), file=sys.stderr)
         return 1
 
+    # Push bytes to the CPU: bit1 = push, bits[15:8] = data. The SoC latches the
+    # byte, hands it to the UART receive FIFO and holds it until accepted.
     for b in to_send:
-        # pushing a byte needs an RX path in the SoC; this build has none yet
-        pass
+        j.word(2 | (b << 8))
+        time.sleep(0.02)
     if to_send:
-        print("# note: this build has no RX path, %d bytes ignored" % len(to_send),
-              file=sys.stderr)
+        print("# pushed %d bytes" % len(to_send), file=sys.stderr)
 
     start = time.time()
     total = 0

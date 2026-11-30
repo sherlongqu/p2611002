@@ -22,6 +22,7 @@ from litex.build.generic_platform import *
 from litex.build.xilinx import Xilinx7SeriesPlatform
 from litex.soc.cores.clock import S7MMCM, S7IDELAYCTRL
 from litex.soc.cores.jtag import XilinxJTAG
+from migen.genlib.cdc import AsyncResetSynchronizer
 from litex.soc.cores.led import LedChaser
 from litex.soc.integration.soc_core import SoCCore
 from litex.soc.integration.builder import Builder
@@ -182,7 +183,7 @@ class JtagConsole(LiteXModule):
     consumer, LiteX's JTAGPHY, never drains) and the firmware blocks inside
     uart_putc's txfull poll after a dozen characters.
 
-        status word: [31:24] magic 0xC, [8] byte_ready, [7:0] last byte
+        status word: [31:24] magic 0xC, [9] rx_busy, [8] byte_ready, [7:0] byte
         host writes bit0=1 on Update-DR to consume the byte, then 0 to re-arm
         the edge detector.
     """
@@ -197,6 +198,14 @@ class JtagConsole(LiteXModule):
 
         # Accept a byte into the one-entry slot; release the next one once the
         # host has consumed what is there.
+        # Host -> CPU: latch the byte in the JTAG domain, hand it over with a
+        # toggle, and hold it on uart.sink until the UART accepts it.
+        rx_data_j = Signal(8)
+        rx_push_t = Signal()            # jtag domain
+        r1 = Signal(); r2 = Signal(); r3 = Signal()
+        rx_data  = Signal(8)
+        rx_valid = Signal()
+
         self.comb += uart.source.ready.eq(~valid)
         self.sync += [
             s1.eq(cons_toggle),
@@ -210,8 +219,24 @@ class JtagConsole(LiteXModule):
             ),
         ]
 
+        self.sync += [
+            r1.eq(rx_push_t),
+            r2.eq(r1),
+            r3.eq(r2),
+            If(r2 ^ r3,             # either edge: the push toggle flips per byte
+                rx_data.eq(rx_data_j),
+                rx_valid.eq(1)
+            ).Elif(uart.sink.valid & uart.sink.ready,
+                rx_valid.eq(0)
+            ),
+        ]
+        self.comb += [
+            uart.sink.valid.eq(rx_valid),
+            uart.sink.data.eq(rx_data),
+        ]
+
         status = Signal(32)
-        self.comb += status.eq((0xC << 24) | (valid << 8) | data)
+        self.comb += status.eq((0xC << 24) | (rx_valid << 9) | (valid << 8) | data)
 
         sr = Signal(32)
         self.sync.jtag += [
@@ -221,7 +246,13 @@ class JtagConsole(LiteXModule):
                 sr.eq((sr >> 1) | (jtag.tdi << 31))
             )
         ]
-        self.sync.jtag += If(jtag.update, cons_toggle.eq(sr & 1))
+        self.sync.jtag += If(jtag.update,
+            cons_toggle.eq(sr & 1),
+            If(sr & 2,                       # bit1: push a byte to the CPU
+                rx_data_j.eq((sr >> 8) & 0xFF),
+                rx_push_t.eq(~rx_push_t)
+            )
+        )
         self.comb += jtag.tdo.eq(sr & 1)
 
 
@@ -231,7 +262,8 @@ class BaseSoC(SoCCore):
         SoCCore.__init__(self, platform, sys_clk_freq,
             cpu_type            = "vexriscv_smp",
             cpu_variant         = "linux",
-            uart_name           = "jtag_uart",
+            uart_name           = "stream",
+            uart_fifo_depth     = 16,
             integrated_rom_size = 0x10000,
             **kwargs
         )
@@ -260,6 +292,13 @@ class BaseSoC(SoCCore):
             uart     = self.uart,
             chain    = 2,     # chain 2 is the one that reliably answers reads here
         )
+
+        # Both the console and the diagnostics live in the JTAG clock domain.
+        # uart_name="stream" means no JTAGPHY creates it, so build it here from
+        # the console BSCANE2's TCK.
+        self.cd_jtag = ClockDomain("jtag")
+        self.comb += ClockSignal("jtag").eq(self.console.jtag.tck)
+        self.specials += AsyncResetSynchronizer(self.cd_jtag, ResetSignal("sys"))
 
         self.diag = JtagDiag(
             platform   = platform,
