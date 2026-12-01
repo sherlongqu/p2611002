@@ -155,9 +155,20 @@ class XVC:
                 return st & 0xFF
         return None
 
+    def wait_rx_idle(self, timeout=2.0):
+        """Block until the console has handed its last burst to the UART."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if not (self.status_word() >> 9) & 1:
+                return True
+        return False
+
     def burst(self, data, size=BURST_MAX, pace=0.0):
+        # Without this the next burst overwrites the one still being drained and
+        # the device sees a corrupt frame (CRC error).
         for i in range(0, len(data), size):
             chunk = data[i:i + size]
+            self.wait_rx_idle()
             value = 0xB0 | (len(chunk) << 8)
             for k, b in enumerate(chunk):
                 value |= b << (16 + 8 * k)

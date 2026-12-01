@@ -28,6 +28,8 @@ def main():
     j = XVC()
     j.select()
     master, slave = pty.openpty()
+    tee_path = os.environ.get("LITEX_PTY_TEE")
+    tee = open(tee_path, "wb", buffering=0) if tee_path else None
     print(os.ttyname(slave), flush=True)
     print("# bridge: %s" % j.info, file=sys.stderr)
 
@@ -51,6 +53,8 @@ def main():
             if (st >> 8) & 1:                       # device -> host byte
                 try:
                     os.write(master, bytes([st & 0xFF]))
+                    if tee is not None:
+                        tee.write(bytes([st & 0xFF]))
                 except OSError:
                     break
                 j.consume()

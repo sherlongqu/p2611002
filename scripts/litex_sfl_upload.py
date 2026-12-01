@@ -88,70 +88,110 @@ class Uploader:
             if self.j.read_byte(timeout=0.05) is not None:
                 last = time.time()
 
-    def wait_prompt(self, timeout=90.0):
-        """Wait for the BIOS shell prompt.
+    def wait_prompt(self, timeout=30.0):
+        """Get the console to a known prompt.
 
-        Without this the loader mistakes the request the BIOS prints during its
-        own boot for ours, acknowledges a session that has already timed out, and
-        every frame then lands on the console prompt.
+        The prompt is printed once, so when it was consumed by an earlier read
+        there is nothing to wait for; a bare carriage return makes the console
+        print a fresh one.
         """
         buf = bytearray()
         t0 = time.time()
+        last_poke = 0.0
         while time.time() - t0 < timeout:
-            b = self.j.read_byte(timeout=0.3)
-            if b is None:
-                continue
-            buf.append(b)
-            if len(buf) > 64:
-                del buf[:-64]
-            if buf.endswith(b"litex\x1b[0m> ") or buf.endswith(b"litex> "):
-                return True
-        return False
-
-    def start_session(self):
-        if not self.wait_prompt():
-            print("  no console prompt", file=sys.stderr)
-            return False
-        self._drain(0.6)
-        # Clear any half-typed line first: a stray byte makes the console answer
-        # "Command not found" instead of starting the loader.
-        self.j.burst(b"\r", size=1)
-        time.sleep(0.25)
-        self._drain(0.4)
-        for b in b"serialboot\r":
-            self.j.burst(bytes([b]))
-            time.sleep(0.05)
-        time.sleep(0.3)
-        # wait for the magic request
-        buf = bytearray()
-        t0 = time.time()
-        while time.time() - t0 < 10.0:
+            if time.time() - last_poke > 1.2:
+                self.j.burst(b"\r", size=1)
+                last_poke = time.time()
             b = self.j.read_byte(timeout=0.2)
             if b is None:
                 continue
             buf.append(b)
-            if buf.endswith(MAGIC_REQ):
-                self.j.burst(SFL_MAGIC_ACK, size=7)
-                time.sleep(0.2)
-                # Swallow whatever the device printed while acknowledging; the
-                # frame replies must be read from a clean stream.
-                self._drain(0.3)
+            if len(buf) > 96:
+                del buf[:-96]
+            if buf.endswith(b"litex\x1b[0m> ") or buf.endswith(b"litex> "):
                 return True
-        if self.verbose:
-            print("  no magic, tail=%r" % bytes(buf[-80:]), file=sys.stderr)
         return False
 
-    def send_chunk(self, data, address):
-        sent = 0
-        for i in range(0, len(data), 251):
-            block = data[i:i + 251]
-            frame = make_frame(CMD_LOAD, (address + i).to_bytes(4, "big") + block)
+    def start_session(self, attempts=4):
+        """Enter serial boot, retrying until the device asks for a transfer.
+
+        A stray byte in the console line makes the BIOS answer "Command not
+        found", and the request it prints during its own boot looks identical to
+        a fresh one, so the echo is checked and the whole sequence retried.
+        """
+        for attempt in range(attempts):
+            if not self.wait_prompt(90):
+                if self.verbose:
+                    print("  no console prompt", file=sys.stderr)
+                continue
+            # The console keeps printing for a moment after its prompt; sending
+            # into that window loses the first characters and it answers
+            # "Command not found", so settle first.
+            self._drain(0.6)
+            self.j.burst(b"\r", size=1)          # drop any half-typed line
+            time.sleep(0.4)
+            self._drain(0.5)
+            for b in b"serialboot\r":
+                self.j.burst(bytes([b]))
+                time.sleep(0.04)
+
+            buf = bytearray()
+            t0 = time.time()
+            while time.time() - t0 < 4.0:
+                b = self.j.read_byte(timeout=0.1)
+                if b is None:
+                    continue
+                buf.append(b)
+                if buf.endswith(MAGIC_REQ):
+                    self.j.burst(SFL_MAGIC_ACK, size=7)
+                    time.sleep(0.15)
+                    self._drain(0.3)
+                    return True
+                if b"Command not found" in buf:
+                    break
+            if self.verbose:
+                print("  session attempt %d: %r" % (attempt + 1, bytes(buf[-60:])),
+                      file=sys.stderr)
+        return False
+
+    def _send_one(self, frame, retries, payload_len):
+        """Send a frame, retrying while the device rejects it.
+
+        A LOAD frame is idempotent (same bytes to the same address), so a frame
+        that fails its CRC can simply be resent; the device answers 'C' and stays
+        in its receive loop.
+        """
+        for attempt in range(retries):
             self.j.burst(frame, size=30)
-            reply = self._read_reply()
-            if reply != ACK_OK:
-                print("  frame at +%#x rejected (%r)" % (i, reply), file=sys.stderr)
+            verdict = None
+            t0 = time.time()
+            while time.time() - t0 < 2.0:
+                r = self._read_reply(timeout=0.1)
+                if r is None:
+                    continue
+                if r == ACK_OK:
+                    return True
+                if r == ord("C"):
+                    verdict = "crc"
+                    break
+                if r == ord("U"):
+                    verdict = "unknown"
+                    break
+                # 'E': the device timed out waiting for a frame - not ours.
+            if self.verbose and verdict:
+                print("    retry %d/%d (%s)" % (attempt + 1, retries, verdict),
+                      file=sys.stderr)
+            time.sleep(0.02)
+        return False
+
+    def send_chunk(self, data, address, payload=251, retries=6):
+        for i in range(0, len(data), payload):
+            block = data[i:i + payload]
+            frame = make_frame(CMD_LOAD, (address + i).to_bytes(4, "big") + block)
+            if not self._send_one(frame, retries, len(block)):
+                print("  frame at +%#x failed after %d tries" % (i, retries),
+                      file=sys.stderr)
                 return False
-            sent += len(block)
         return True
 
     def abort_session(self):
@@ -166,6 +206,9 @@ def main():
     ap.add_argument("address")
     ap.add_argument("--chunk", type=int, default=1024 * 1024)
     ap.add_argument("--retries", type=int, default=3)
+    ap.add_argument("--payload", type=int, default=128,
+                    help="data bytes per SFL frame")
+    ap.add_argument("--frame-retries", type=int, default=6)
     args = ap.parse_args()
 
     data = open(args.file, "rb").read()
@@ -183,7 +226,9 @@ def main():
             try:
                 if not up.start_session():
                     raise RuntimeError("device did not request a serial boot")
-                if not up.send_chunk(block, base + off):
+                if not up.send_chunk(block, base + off,
+                                     payload=args.payload,
+                                     retries=args.frame_retries):
                     raise RuntimeError("chunk rejected")
                 up.abort_session()
                 break

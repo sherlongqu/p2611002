@@ -37,6 +37,15 @@ for f in /tmp/sflchunk_*; do
 }
 EOF
     log=/tmp/sfl_$i.log
+    # Make sure the device is sitting at its console before asking for a transfer:
+    # a command sent while it is still booting is simply lost.
+    : > /tmp/sfl_tee.bin
+    printf '\r' > "$PTY"
+    for _ in $(seq 1 40); do
+        grep -qa "litex" /tmp/sfl_tee.bin 2>/dev/null && grep -qa "> " /tmp/sfl_tee.bin && break
+        sleep 1
+    done
+    sleep 1
     printf 'serialboot\r' > "$PTY"
     LITEX_TERM_NO_JUMP=1 setsid script -qec "litex_term --safe --serial-boot --images /tmp/sflchunk.json $PTY" /dev/null > "$log" 2>&1 < /dev/null &
     ok=0
