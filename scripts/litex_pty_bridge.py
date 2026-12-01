@@ -1,63 +1,85 @@
 #!/usr/bin/env python3
-"""Expose the JTAG console as a pseudo-terminal.
+"""Expose the JTAG console as a pseudo-terminal (single-threaded).
 
-litex_term's serial boot is the reference SFL implementation and handles the
-magic/ACK/frame pacing properly; this bridge gives it a real tty so it can be
-used unchanged against the board.
+litex_term's serial boot is the reference SFL implementation, so the pty gives it
+a real tty to drive. Two threads sharing one XVC socket caused lock contention
+that stalled the transfer long enough for the device to hit its 0.25 s frame
+timeout, so this is one loop with select() over the pty:
+
+    * a pending console byte is always drained first (the device blocks writing
+      its reply while the UART transmit FIFO is full),
+    * then one 30-byte burst goes down if the console's receive side is free,
+    * then wait briefly for more pty input.
 
     python scripts/litex_pty_bridge.py            # prints /dev/pts/N
-    litex_term --serial-boot --json boot.json /dev/pts/N
-
-Keeps running until killed.
+    litex_term --serial-boot --images boot.json /dev/pts/N
 """
 import os
 import pty
+import select
 import sys
-import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from litex_jtag_console import XVC  # noqa: E402
+from litex_jtag_console import XVC, XVCStalled, BURST_MAX  # noqa: E402
 
 
 def main():
-    j = XVC("127.0.0.1", 2542)
-    j.select()      # keep USER selected; per-scan TAP resets corrupt the stream
+    j = XVC()
+    j.select()
     master, slave = pty.openpty()
     print(os.ttyname(slave), flush=True)
     print("# bridge: %s" % j.info, file=sys.stderr)
 
-    stop = threading.Event()
-
-    def pty_to_console():
-        while not stop.is_set():
-            try:
-                data = os.read(master, 64)
-            except OSError:
-                break
-            if not data:
-                break
-            # One burst at a time: the console holds the bytes until the UART has
-            # taken them, and a second burst while it is busy overwrites them.
-            j.wait_rx_idle()
-            j.burst(data)
-
-    t = threading.Thread(target=pty_to_console, daemon=True)
-    t.start()
-
+    pending = bytearray()
+    stalls = 0
     try:
         while True:
-            st = j.status()
-            if (st >> 8) & 1:
+            try:
+                st = j.status_word()
+            except XVCStalled:
+                # The daemon wedged (it serves one client at a time and does not
+                # always notice a dead one). The in-flight frame is lost; the
+                # device reports an error and litex_term retries it.
+                stalls += 1
+                print("# stall %d, link reset" % stalls, file=sys.stderr)
+                time.sleep(0.3)
+                j.reconnect()
+                j.select()
+                continue
+
+            if (st >> 8) & 1:                       # device -> host byte
                 try:
                     os.write(master, bytes([st & 0xFF]))
                 except OSError:
                     break
                 j.consume()
+                continue
+
+            if pending and not (st >> 9) & 1:        # host -> device burst
+                chunk = bytes(pending[:BURST_MAX])
+                del pending[:BURST_MAX]
+                try:
+                    value = 0xB0 | (len(chunk) << 8)
+                    for k, b in enumerate(chunk):
+                        value |= b << (16 + 8 * k)
+                    j.command(value)
+                except XVCStalled:
+                    pending[:0] = chunk          # put the bytes back and retry
+                continue
+
+            r, _, _ = select.select([master], [], [], 0.004)
+            if r:
+                try:
+                    data = os.read(master, 512)
+                except OSError:
+                    break
+                if not data:
+                    break
+                pending += data
     except KeyboardInterrupt:
         pass
     finally:
-        stop.set()
         os.close(master)
     return 0
 
