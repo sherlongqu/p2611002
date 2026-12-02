@@ -146,6 +146,14 @@ class XVC:
     def consume(self):
         self.command(0x01)
 
+    def poll_byte(self):
+        """Single non-blocking check; returns a byte or None."""
+        st = self.status_word()
+        if (st >> 8) & 1:
+            self.consume()
+            return st & 0xFF
+        return None
+
     def read_byte(self, timeout=1.0):
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -237,11 +245,12 @@ def interactive(j):
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setraw(fd)
+    j.burst(b"\r")   # ask the guest for a fresh prompt
     print("# interactive - Ctrl-C to quit", file=sys.stderr)
     try:
         while True:
             for _ in range(64):        # keep the receive side busy between keys
-                b = j.read_byte(timeout=0)
+                b = j.poll_byte()
                 if b is None:
                     break
                 sys.stdout.write(chr(b))

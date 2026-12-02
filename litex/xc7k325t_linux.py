@@ -233,9 +233,12 @@ class JtagConsole(LiteXModule):
             If(b2 ^ b3,
                 burst_data.eq(burst_data_j),
                 burst_len.eq(burst_len_j),
-                busy.eq(1)
+                # A zero length burst must not assert busy: the drain path only
+                # clears it when the counter reaches 1, so len=0 used to wedge the
+                # whole console permanently.
+                busy.eq(burst_len_j != 0)
             ).Elif(busy & uart.sink.ready,
-                If(burst_len == 1,
+                If((burst_len == 1) | (burst_len == 0),
                     busy.eq(0)
                 ),
                 burst_data.eq(burst_data >> 8),
