@@ -42,6 +42,17 @@ _io = [
     ("cpu_reset_n", 0, Pins("E21"), IOStandard("LVCMOS33")),
     ("user_led", 0, Pins("B26 C26 D26"), IOStandard("LVCMOS33")),
 
+    # Dedicated configuration flash (MT25QL128, BANK14). No clk signal on
+    # purpose: LiteSPI drives CCLK through STARTUPE2's USRCCLKO.
+    ("spiflash", 0,
+        Subsignal("cs_n", Pins("C23"), IOStandard("LVCMOS33")),
+        Subsignal("mosi", Pins("B24"), IOStandard("LVCMOS33")),
+        Subsignal("miso", Pins("A25"), IOStandard("LVCMOS33")),
+    ),
+    # WP#/HOLD# have to stay high for 1x operation (D2/D3 balls from the schematic).
+    ("spiflash_wp",   0, Pins("B22"), IOStandard("LVCMOS33")),
+    ("spiflash_hold", 0, Pins("A22"), IOStandard("LVCMOS33")),
+
     # No UART pins: the console runs over JTAG (uart_name="jtag_uart").
 
     # Complete DDR3L pins (Bank 32 DQ/DQS/DM + Bank 33 ADDR/BA/CTRL) verified from schematic
@@ -305,6 +316,27 @@ class BaseSoC(SoCCore):
             pads         = platform.request_all("user_led"),
             sys_clk_freq = sys_clk_freq,
         )
+
+        if os.environ.get("WITH_SPIFLASH", "1") == "1":
+            # Configuration flash: lets the BIOS copy a payload from the QSPI into
+            # DDR (flashboot) instead of receiving it over JTAG.
+            from litespi.modules import MT25QL128
+            from litespi.opcodes import SpiNorFlashOpCodes as Codes
+            self.add_spi_flash(
+                mode     = "1x",
+                module   = MT25QL128(Codes.READ_1_1_1),
+                clk_freq = 20e6,
+            )
+            # The flash is memory-mapped, so the BIOS can copy a payload out of it
+            # (flashboot) instead of receiving one over JTAG. The image is stored at
+            # offset 0 as: u32 length, u32 crc32, then the bytes.
+            self.add_constant("FLASH_BOOT_ADDRESS", 0x01000000)  # spiflash mmap origin
+            self.comb += [
+                platform.request("spiflash_wp").eq(1),
+                platform.request("spiflash_hold").eq(1),
+            ]
+
+        self.add_constant("FLASH_BOOT_MAX_SIZE", 16*1024*1024)
 
         self.console = JtagConsole(
             platform = platform,
