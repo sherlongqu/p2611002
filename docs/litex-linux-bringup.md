@@ -1,209 +1,241 @@
-# LiteX Linux 路线（VexRiscv-SMP + Sv32）
+# LiteX Linux route (VexRiscv-SMP + Sv32)
 
-自研 `rtl/soc_top.v` 是裸机 RV32I，没有 MMU/特权级/CLINT/PLIC，**无法跑 Linux**。
-Linux 走 LiteX 的 VexRiscv-SMP（RV32IMA + Sv32 MMU + L1 I/D cache + CLINT/PLIC）。
+The hand-written `rtl/soc_top.v` is a bare-metal RV32I core with no MMU, no
+privilege levels, no CLINT and no PLIC, so **it cannot run Linux**. Linux runs on
+LiteX's VexRiscv-SMP (RV32IMA + Sv32 MMU + L1 I/D caches + CLINT/PLIC).
 
-## 1. 当前状态（2026-12-02 09:30）
+## 1. Current state
 
-| 环节 | 状态 |
+| Stage | Status |
 | --- | --- |
-| 门电路生成（在 Pi 上，无 Vivado） | **通过**，产物在 `build/litex/gateware/` |
-| 位流 + 上板 | **通过**（源码 12-01 14:50 生成，位流在 Windows 侧 Vivado 构建，仓库里不含 `.bit`） |
-| BIOS + SFL 串口启动（JTAG 灌 23 MB） | **通过**，23,014,408 B / 974 s / 23.1 KiB/s / restarts=0 |
-| OpenSBI | **通过**，v1.9 的 banner 完整输出 |
-| DDR3 | **通过**，内核看到 996 MB / 1 GB 可用 |
-| Linux 内核 | **部分通过**：12-02 00:34 那次跑到 16 s；12-02 09:18 那次无任何输出（见 §6.1） |
-| BusyBox 用户态 / shell | 未到 |
+| Gateware generation (on the Pi, no Vivado) | **works**, output in `build/litex/gateware/` |
+| Bitstream and bring-up | **works** (generated on the Pi, built with Vivado on the Windows host; no `.bit` in this repo) |
+| BIOS + serial boot over JTAG | **works**; the 34 MB payload used to take ~24 min at ~23 KiB/s |
+| Linux payload in QSPI, `flashboot` | **works**; the BIOS copies the payload into DDR, no host upload needed |
+| OpenSBI | **works**, v1.9 prints its full banner |
+| DDR3 | **works**, the kernel sees 996 MB of the 1 GB |
+| Linux kernel | **works**, 6.6.0, boots to userspace |
+| BusyBox userland / shell | **works**, interactive `~ #` on the JTAG console |
 
-结论：链路（CH347 → XVC → BSCANE2）和 DDR3 已经不是瓶颈，**卡在「内核起来之前」的
-两件事上：DTB 交付（§6.1）和 SBI PMU 非法指令（§6.2）**。
+The link (CH347 → XVC → BSCANE2), the DDR3 path and the payload delivery are no
+longer the bottleneck; the board boots Linux on its own once the bitstream is
+configured.
 
-## 2. 主机环境（Raspberry Pi 4B，无 Vivado）
+## 2. Host environment (Raspberry Pi 4B, no Vivado)
 
-装在仓库内的 venv 里，不动系统 Python：
+Everything lives in a venv inside the repo so the system Python stays untouched:
 
 ```bash
 cd ~/workspace/p2611002
 python3 -m venv .venv
 . .venv/bin/activate
 pip install "git+https://github.com/enjoy-digital/litex" litedram pyserial
-pip install meson ninja            # picolibc 用 meson 编译
+pip install meson ninja            # picolibc is built with meson
 ```
 
-还需要四个 `pythondata-*` 包。**注意**：这台机器到 GitHub 的链路不稳，
-`pip install git+...` 会因为子模块（VexRiscv / SpinalHDL / picolibc 源码）克隆失败。
-可用的做法是下载 tarball 再本地安装：
+Four `pythondata-*` packages are needed as well. **Note**: this machine's route to
+GitHub is unstable and `pip install git+...` fails while cloning the submodules
+(VexRiscv / SpinalHDL / picolibc sources). Downloading tarballs and installing them
+locally works:
 
 ```bash
-# 1) VexRiscv-SMP 预生成 Verilog（子模块只用于重新生成，不需要）
+# 1) VexRiscv-SMP pre-generated Verilog (the submodule is only needed to regenerate it)
 git clone --depth 1 https://github.com/litex-hub/pythondata-cpu-vexriscv_smp.git /tmp/vxsmp
 pip install --no-deps /tmp/vxsmp
 
-# 2) picolibc：pythondata 包本身很小，data 是子模块 -> 单独下源码 tarball
+# 2) picolibc: the pythondata package is tiny, its data is a submodule -> fetch the source tarball
 curl -L -o /tmp/pclibc-src.tar.gz \
   https://codeload.github.com/litex-hub/picolibc/tar.gz/refs/heads/litex-ppc-cpu-family-alias
 mkdir /tmp/pclibc-tree && tar xzf /tmp/pclibc-src.tar.gz -C /tmp/pclibc-tree --strip-components=1
-# pythondata_software_picolibc 的包体可从同一仓库的 tarball 取得
+# the pythondata_software_picolibc package body comes from the same repository
 curl -L -o /tmp/pclibc-pkg.tar.gz \
   https://codeload.github.com/litex-hub/pythondata-software-picolibc/tar.gz/refs/heads/master
-# ... 解压后 pip install --no-deps，然后把 site-packages 里的 data 软链到 /tmp/pclibc-tree
+# ... unpack, pip install --no-deps, then symlink the data dir in site-packages to /tmp/pclibc-tree
 
-# 3) compiler_rt 同理（需要源码里的 lib/builtins）
+# 3) compiler_rt the same way (it needs lib/builtins from the source tree)
 ```
 
-软链是这套环境的关键：LiteX 通过 `get_data_mod("software", "picolibc").data_location`
-找 picolibc **源码树**，并在 `software/libc/Makefile` 里用 meson 现场编译它。
+The symlink is what makes this work: LiteX resolves picolibc through
+`get_data_mod("software", "picolibc").data_location` and builds it with meson from
+`software/libc/Makefile`.
 
-构建 Linux 侧还需要 `riscv64-linux-gnu-*`、`dtc`、`cpio`、`bison`、`flex`、`libssl-dev`
-（`sudo apt install`），Vivado 只存在于 Windows 主机上。
+The Linux side also needs `riscv64-linux-gnu-*`, `dtc`, `cpio`, `bison`, `flex`
+and `libssl-dev` (`sudo apt install`). Vivado only exists on the Windows host.
 
-## 3. 生成门电路（Pi 上，不需要 Vivado）
+## 3. Generating the gateware (on the Pi, no Vivado)
 
 ```bash
 . .venv/bin/activate
-python litex/xc7k325t_linux.py --with-ddr3          # 只生成源码
-python litex/xc7k325t_linux.py --with-ddr3 --build  # 需要本机有 Vivado（没有）
+python litex/xc7k325t_linux.py --with-ddr3          # sources only
+python litex/xc7k325t_linux.py --with-ddr3 --build  # needs Vivado locally (not available)
 ```
 
-产物在 `build/litex/`（`build_info.json` 记录 litex 版本 `efe5473`、参数和产物路径）：
+Output lands in `build/litex/` (`build_info.json` records the LiteX revision and
+the build arguments):
 
-| 文件 | 说明 |
+| File | Purpose |
 | --- | --- |
-| `gateware/xc7k325t_linux.v` | SoC 顶层（约 950 KiB） |
-| `gateware/VexRiscvLitexSmpCluster_*_Ood_Wm.v` | CPU 预生成网表（Wishbone 版） |
-| `gateware/xc7k325t_linux.xdc` | 76 个引脚 LOC（G22/E21 + DDR3 全组）+ 时序约束 |
-| `gateware/xc7k325t_linux_rom.init` | BIOS 镜像（64 KiB ROM 区域，十六进制文本 77,481 B） |
-| `gateware/xc7k325t_linux.tcl` | Vivado 构建脚本（含绝对路径，需改写） |
-| `csr.csv` / `rv32.dts` | 寄存器映射与 Linux 设备树 |
+| `gateware/xc7k325t_linux.v` | SoC top level (~950 KiB) |
+| `gateware/VexRiscvLitexSmpCluster_*_Ood_Wm.v` | CPU netlist (Wishbone variant) |
+| `gateware/xc7k325t_linux.xdc` | pin LOC for the whole board (G22/E21 + DDR3) plus timing constraints |
+| `gateware/xc7k325t_linux_rom.init` | BIOS image (64 KiB ROM region, hex text) |
+| `gateware/xc7k325t_linux_sram.init` | SRAM init (may be empty) |
+| `csr.csv` / `rv32.dts` | register map and Linux device tree |
 
-### 关键配置选择
+`xc7k325t_linux_rom.init` is read by the generated `.v` with `$readmemh`; the
+Vivado working directory must contain it, otherwise the ROM synthesises to zeros
+and the SoC comes up completely silent.
 
-- **没有 UART 引脚**：`uart_name="stream"` 只留一个内部 UART，console 由
-  `JtagConsole` 在 BSCANE2 上自己实现（§4）。不用 LiteX 的 `jtag_uart`/JTAGPHY，
-  因为 JTAGPHY 的发送路径在这块板上永远不释放字节。
-- `VexRiscvSMP.wishbone_memory = True`：预生成网表只有 `Ldw16/32/64/128`，而 32 位
-  DDR3 的原生 LiteDRAM 端口是 256 位；LiteX 自身也建议在 PHY 不暴露 byte mask 时
-  改走 Wishbone/L2 路径（对应 `..._Ood_Wm` 网表）。
-- `sys_clk_freq = 100 MHz`，DDR3 用 `s7ddrphy.K7DDRPHY` + `MT41K256M16`（2 片
-  MT41K256M16TW-107:P，32 位，共 1 GB），4 相。
-- 引脚表与 `constraints/ddr3_pins.xdc` 一致，均已按原理图核对过。
+### Key configuration choices
 
-## 4. Console：BSCANE2 USER2（`JtagConsole`）
+- **No UART pins**: `uart_name="stream"` leaves one internal UART, and the console
+  is implemented by `JtagConsole` on a BSCANE2 chain (§4). LiteX's own
+  `jtag_uart`/JTAGPHY is not used because its transmit path never releases a byte
+  on this board.
+- `VexRiscvSMP.wishbone_memory = True`: the pre-generated netlists only ship
+  `Ldw16/32/64/128`, while the native LiteDRAM port of a 32-bit DDR3 is 256 bits
+  wide; LiteX itself recommends the Wishbone/L2 path when the PHY does not expose
+  byte masks (that is the `..._Ood_Wm` netlist).
+- `sys_clk_freq = 100 MHz`; DDR3 uses `s7ddrphy.K7DDRPHY` + `MT41K256M16`
+  (2 × MT41K256M16TW-107:P, 32-bit, 1 GB total), 4 phases.
+- The pin list matches `constraints/ddr3_pins.xdc` and has been checked against
+  the core-board schematic.
 
-LiteX 的 JTAGPHY 发送路径在这块板上不工作（TX FIFO 的 valid 一直是 1，PHY 侧从不
-弹出），所以 `litex/xc7k325t_linux.py` 里直接接管 UART 的两个 stream，在 **USER2**
-上开了一个私有 JTAG 链（`JtagDiag` 在 USER3）：
+## 4. Console: BSCANE2 USER2 (`JtagConsole`)
+
+LiteX's JTAGPHY transmit path does not work on this board (the TX FIFO's valid
+stays 1 and the PHY side never pops), so `litex/xc7k325t_linux.py` takes over both
+UART streams and exposes a private JTAG chain on **USER2** (`JtagDiag` sits on
+USER3):
 
 ```
-host -> target，256-bit DR，LSB first：
-    bits[7:0]     命令：0x01 = 消费一个 TX 字节；0xB0 = burst 推入
-    bits[15:8]    burst 长度 0..30
-    bits[255:16]  burst 数据
-target -> host，32-bit capture：
+host -> target, 256-bit DR, LSB first:
+    bits[7:0]     command: 0x01 = consume one TX byte; 0xB0 = burst push
+    bits[15:8]    burst length, 0..30
+    bits[255:16]  burst data
+target -> host, 32-bit capture:
     [31:24] magic 0xC, [9] rx_busy, [8] byte_ready, [7:0] byte
 ```
 
-一条 32-bit scan 约 0.86 ms，按字节搬 23 MB 太慢；256-bit scan 只多花约 0.67 ms，
-所以下行一次带 30 字节。实测整体约 **23 KiB/s**。
+A 32-bit scan costs ~0.86 ms, far too slow to move tens of megabytes a byte at a
+time; a 256-bit scan costs only ~0.67 ms, so the downlink carries 30 bytes per
+transaction. Overall throughput measured ~23 KiB/s.
 
-两条踩过的坑：
+Traps hit on the way:
 
-- **USER 只选一次**：每次 scan 都重置 TAP 会把数据弄坏。
-- **命令必须整 256-bit 移入**，否则主机位落到高半部，设备永远解不出命令。
-- 零长度 burst 曾经会把 console 永久卡死（drain 计数器只在 `len==1` 时清零），
-  `litex/xc7k325t_linux.py` 里已修（`busy.eq(burst_len_j != 0)`），**尚未提交**。
+- **Select the USER instruction once**: resetting the TAP before every scan
+  corrupts the data.
+- **Commands must be shifted as the full 256-bit word**, otherwise the host bits
+  land in the upper half and the device never decodes the command.
+- A zero-length burst used to wedge the console permanently (the drain counter
+  only cleared at `len == 1`); `litex/xc7k325t_linux.py` fixes it with
+  `busy.eq(burst_len_j != 0)`.
 
-用法：
+Usage:
 
 ```bash
-python scripts/litex_jtag_console.py --timeout 20        # 读 20 s
+python scripts/litex_jtag_console.py --timeout 20        # read for 20 s
 python scripts/litex_jtag_console.py --send "help\n" --timeout 10
 python scripts/litex_jtag_console.py --interactive
 ```
 
-状态字 magic 不是 0xC 就说明位流不对/没加载；bridge 在 `xvcd-ch347.service`
-（user unit，`127.0.0.1:2542`）。
+If the status word's magic is not 0xC the bitstream is wrong or not loaded. The
+bridge is `xvcd-ch347.service` (a user unit on `127.0.0.1:2542`).
 
-## 5. 把镜像送进板子：SFL serial boot
+## 5. Getting the image onto the board
 
-BIOS 的串口启动协议（LiteX 自带）走同一个 console：
+### 5.1 Boot from QSPI (normal path)
 
-| 命令 | 值 | 说明 |
+The payload is stored in the onboard MT25QL128 (16 MB) and the BIOS copies it into
+DDR with `flashboot`. The image layout at flash offset 0 is `u32 length`,
+`u32 crc32`, then the payload; `check_image_in_flash()` validates it.
+
+```bash
+# write the image (the FPGA must be configured first)
+openFPGALoader -c ch347_jtag -f --fpga-part xc7k325tffg676 \
+    --file-type bin --offset 0 build/linux/flashimg.bin
+```
+
+The QSPI pins come from the core-board schematic: CS# C23, D0 B24, D1 A25,
+D2 B22, D3 A22, with CCLK driven through STARTUPE2. The flash is memory-mapped at
+`0x01000000` and `FLASH_BOOT_ADDRESS` is set to that address.
+
+Note that the 16 MB flash cannot hold both the ~11.4 MB bitstream and an ~11 MB
+payload; the bitstream is therefore configured over JTAG (~26 s) and only the
+payload lives in flash.
+
+### 5.2 Serial boot over JTAG (fallback)
+
+The BIOS serial-boot protocol (from LiteX) uses the same console:
+
+| Command | Value | Meaning |
 | --- | --- | --- |
-| `SFL_CMD_ABORT` | 0x00 | 结束本次会话，回到 console |
-| `SFL_CMD_LOAD` | 0x01 | 带地址 + 数据的写入帧（CRC16），成功回 `K` |
-| `SFL_CMD_JUMP` | 0x02 | 跳到地址执行 |
+| `SFL_CMD_ABORT` | 0x00 | end the session, back to the console |
+| `SFL_CMD_LOAD` | 0x01 | write frame with address + data (CRC16), answered with `K` |
+| `SFL_CMD_JUMP` | 0x02 | jump to an address |
 
-- 帧长 251 字节（帧格式与 `litex_term` 的 `SFLFrame` 逐字节一致，已核对）。
-- **单次会话上限约 1.2 MB（≈90 s）**：之后设备报 frame timeout，且是确定性的，
-  不是链路抖动。所以大镜像必须分块，每块一个会话、用 `ABORT` 收尾。
-- `scripts/litex_sfl_resume_boot.py` 在这个基础上做「断点续传」：记下最后确认的
-  偏移，失败就 `ABORT`、重进 serial boot 从该偏移继续，`restarts` 计数。
-- 实测（12-02 09:02→09:18）：`fw_payload.bin` **23,014,408 B 一次灌完，974 s，
-  23.1 KiB/s，restarts=0**，跳到 `0x40000000`。
+- Frames are 251 bytes (byte-identical to `litex_term`'s `SFLFrame`, verified).
+- **One session accepts about 1.2 MB (≈90 s)** before the device reports a frame
+  timeout, deterministically. Large images must be split, one session per chunk,
+  closed with `ABORT`.
+- `scripts/litex_sfl_resume_boot.py` adds resume: it remembers the last confirmed
+  offset, aborts on failure, re-enters serial boot and continues from there,
+  counting `restarts`.
 
-`build/linux/fw_payload.bin` 是 OpenSBI 的原生 fw_payload（不是手工拼接）：
-
-```
-0x40000000  fw_jump（535,008 B，含 OpenSBI 的 FDT）
-0x40400000  Linux Image（18,820,096 B，内建 initramfs）
-0x42200000  ← OpenSBI 交给内核的 a1（DTB 地址），文件里没有这一段
-```
-
-## 6. 尚未完成 / 已知问题
-
-### 6.1 DTB 没有随镜像送进去（当前首要问题）
-
-`fw_payload.bin` 只覆盖 `0x40000000..0x415f2c08`，而 OpenSBI 打印的
-`Domain0 Next Arg1` 是 **0x42200000**（比文件末尾高约 12 MB）。全文件唯一的
-FDT（`d00dfeed`）在 `0x4003f020`，是 OpenSBI 自己用的那份，不是给内核的。
-
-12-02 09:18 那次的症状正好对应：OpenSBI banner 全部打印完，之后**一个字节都没有**，
-`JtagConsole` 的 magic 仍为 0xC（位流和 console 都正常），读 5 s 得 0 字节。
-没有有效 DT 时内核在 earlycon 之前就死掉，所以是「静默」而不是 panic。
-
-要么在 `JUMP` 之前把 `build/linux/rv32_boot.dtb` 单独 LOAD 到 `0x42200000`
-（2.5 KB，几十毫秒的事），要么重编 fw_payload 时用 `FW_FDT_PATH` /
-`FW_PAYLOAD_FDT_ADDR` 把 DT 和内核的期望地址对齐。**这是下一次上传前必须先定下来的事**，
-否则再灌 23 MB 还是同样的静默。
-
-### 6.2 SBI PMU 非法指令
-
-12-02 00:34 的日志（`/tmp/boot_rv32.log`）里内核跑到 16.1 s：
+`build/linux/fw_payload.bin` is a native OpenSBI fw_payload (not a hand-made
+concatenation):
 
 ```
-riscv-pmu-sbi: SBI PMU extension is available
-Oops - illegal instruction [#1]
-epc : pmu_sbi_starting_cpu+0x4c/0x114
-Kernel panic - not syncing: Fatal exception in interrupt
+0x40000000  fw_jump (535,008 B, includes OpenSBI's own FDT)
+0x40400000  Linux Image
 ```
 
-VexRiscv 核不接受这条 SBI PMU 路径。改法是把 `CONFIG_RISCV_PMU_SBI` 关掉
-（保留 `CONFIG_RISCV_PMU` / `RISCV_PMU_LEGACY`），12-02 09:23 起正在按这个配置重编
-`Image`，**还没验证**。
+## 6. Things that bit us (all fixed)
 
-### 6.3 initramfs 曾经无效
+### 6.1 The DTB address
 
-00:34 那次还报了 `Initramfs unpacking failed: invalid magic at start of compressed
-archive`——外部 initrd 的地址/内容对不上。现在改成把 rootfs 编进内核：
-`CONFIG_INITRAMFS_SOURCE="build/linux/rootfs"`（gzip），不再依赖启动时额外加载
-initrd，这条路已经绕开了。
+OpenSBI's generic platform answers `fw_next_arg1` with `_fw_start +
+FW_PAYLOAD_FDT_OFFSET`, and the default offset is `FW_JUMP_FDT_OFFSET` (0x2200000),
+i.e. a1 = 0x42200000 — an address the payload never wrote. Passing
+`FW_PAYLOAD_FDT_OFFSET=0x3f020` points a1 at the DTB that OpenSBI already carries
+at 0x4003f020, so no separate DTB load is needed.
 
-### 6.4 上传带宽
+### 6.2 SBI PMU illegal instruction
 
-23 KiB/s 意味着 23 MB 要 16 分钟，每次试错代价很高；试错前先把 §6.1 定死。
+The `riscv-pmu-sbi` driver writes a CSR this core does not implement and panics
+during CPU hotplug bring-up. `CONFIG_RISCV_PMU_SBI` is disabled while
+`CONFIG_RISCV_PMU` / `RISCV_PMU_LEGACY` stay enabled.
 
-## 7. 日志与脚本索引
+### 6.3 64-bit kernel on a 32-bit hart
 
-| 路径 | 用途 |
+A tree configured with `CONFIG_64BIT` / `ARCH_RV64I` produces an image whose
+`text_offset` is 0x200000 and which traps immediately on this RV32 core — the
+symptom is a completely silent boot after the OpenSBI banner. `rv32_defconfig`
+plus the options listed in `docs/status.md` fixes it; the resulting image has
+`text_offset = 0x400000`, which matches `FW_PAYLOAD_OFFSET`.
+
+### 6.4 initramfs
+
+An external initrd failed with `Initramfs unpacking failed: invalid magic`. The
+rootfs is now built into the kernel (`CONFIG_INITRAMFS_SOURCE`), so nothing extra
+has to be loaded at boot.
+
+### 6.5 Bandwidth
+
+At ~23 KiB/s a 34 MB image costs ~24 minutes, which is why the payload is trimmed
+(`docs/status.md`) and, ultimately, why it moved into flash.
+
+## 7. Logs and scripts
+
+| Path | Purpose |
 | --- | --- |
-| `scripts/litex_jtag_console.py` | XVC + JTAG console 客户端（读写、burst） |
-| `scripts/litex_sfl_upload.py` | 分块 SFL 上传（每块一个会话） |
-| `scripts/litex_sfl_resume_boot.py` | 断点续传 + 最后 JUMP + follow |
-| `scripts/litex_sfl_chunk_boot.py` | 早期的固定分块版本 |
-| `scripts/litex_boot_payload.py` | serial boot 会话封装（进入/退出/跟随） |
-| `scripts/litex_ddr_stream.py` | DDR 读写流（早期 DDR 验证用） |
-| `build/litex/litex.log` | 门电路生成日志 |
-| `/tmp/kbuild*.log` | 内核编译日志（最新 `kbuild7.log`） |
-| `/tmp/boot_rv32.log` | 12-02 00:34 那次启动（跑到内核 16 s 后 panic） |
-| `/tmp/boot_v2.log` | 12-02 09:18 那次启动（OpenSBI 后静默） |
+| `scripts/litex_jtag_console.py` | XVC + JTAG console client (read/write, bursts) |
+| `scripts/litex_sfl_upload.py` | chunked SFL upload (one session per chunk) |
+| `scripts/litex_sfl_resume_boot.py` | resume-aware upload + final JUMP + follow |
+| `scripts/litex_sfl_chunk_boot.py` | earlier fixed-chunk variant |
+| `scripts/litex_boot_payload.py` | serial-boot session helper (enter/exit/follow) |
+| `scripts/litex_ddr_stream.py` | DDR read/write streaming (early DDR validation) |
+| `scripts/build_litex_flash.tcl` | Vivado batch flow for the current bitstream |
+| `build/litex/litex.log` | gateware generation log |
+| `/tmp/kbuild*.log` | kernel build logs |
+| `/tmp/boot_*.log` | captured boot logs |

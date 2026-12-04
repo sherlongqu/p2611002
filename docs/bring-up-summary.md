@@ -1,127 +1,138 @@
-# Bring-up 总结（2026-11-28 / 29）
+# Bring-up summary
 
-本轮完成了调试通路建设并把第一个 bitstream 送上板；DDR3 校准尚未通过，但已逐项排除三类原因。
-详细过程与证据见 [ddr3-bringup.md](ddr3-bringup.md)。
+This round set up the debug path and put the first bitstream on the board. DDR3
+calibration did not pass at first; three classes of cause were ruled out one by
+one, and the real root cause was found and fixed. The detailed log with evidence
+lives in [ddr3-bringup.md](ddr3-bringup.md).
 
-## 状态一览
+## Status at a glance
 
-| 项目 | 状态 | 说明 |
+| Item | Status | Notes |
 | --- | --- | --- |
-| JTAG 链路（CH347） | ✅ 可用 | 3.75 MHz，IDCODE `0x43651093`，BYPASS 回显自检通过 |
-| XVC 桥接（Vivado 直连） | ✅ 可用 | Vivado 2026.2 识别为 `xc7k325t_0` / `xc7k325t` |
-| 状态寄存器观测（BSCANE2） | ✅ 可用 | USER1（IR 0x02）32 位状态字，经 XVC 读取，不依赖 Vivado |
-| DDR3 MIG IP | ✅ 已重生成 | 为本板 500 MHz / 4:1 / `MT41K256M16XX-107` |
-| DDR3 bitstream | ✅ 已生成并上板 | WNS **+0.581 ns**、WHS **+0.053 ns**，setup/hold 干净 |
-| DDR3 校准 | ✅ **通过** | `init_calib_complete = 1`、`app_rdy = 1`、读写自检 `error_flag = 0`，die 温度 41.3 °C |
-| ILA 波形 | ⛔ 受授权限制 | BASIC 授权不含 `create_debug_core` |
+| JTAG link (CH347) | ✅ works | 3.75 MHz, IDCODE `0x43651093`, BYPASS echo self-test passes |
+| XVC bridge (direct from Vivado) | ✅ works | Vivado 2026.2 sees it as `xc7k325t_0` / `xc7k325t` |
+| Status-register observation (BSCANE2) | ✅ works | USER1 (IR 0x02) 32-bit status word, read over XVC, no Vivado needed |
+| DDR3 MIG IP | ✅ regenerated | 500 MHz / 4:1 / `MT41K256M16XX-107` for this board |
+| DDR3 bitstream | ✅ built and on the board | WNS **+0.581 ns**, WHS **+0.053 ns**, setup/hold clean |
+| DDR3 calibration | ✅ **passes** | `init_calib_complete = 1`, `app_rdy = 1`, read/write self-test `error_flag = 0`, die temperature 41.3 °C |
+| ILA waveforms | ⛔ blocked by licence | the BASIC licence has no `create_debug_core` |
 
-## 一、调试通路（已完成）
+## 1. Debug path (done)
 
-实验室主机（Raspberry Pi 4B, aarch64）通过 CH347 接核心板 JTAG，主机上运行一个 XVC 服务
-（`xvcd_ch347`，本地回环 2542 端口）。工作站的 Vivado 通过 SSH 隧道连到该端口，即
-可在 Hardware Manager 里直接 program / 调试，不需要在 Pi 上跑 hw_server。
+The lab host (Raspberry Pi 4B, aarch64) drives the core board's JTAG through a
+CH347 and runs an XVC server on loopback port 2542 (`xvcd_ch347`). Vivado on the
+workstation connects to that port through an SSH tunnel, so Hardware Manager can
+program and debug the board directly; no hw_server is needed on the Pi.
 
-实测：
+Measured:
 
 ```
 open_hw_target -xvc_url 127.0.0.1:2542
 → hw_devices = xc7k325t_0,  IDCODE = 01000011011001010001000010010011 (0x43651093)
 ```
 
-> 该器件的原始 IDCODE 是 `0x43651093`（高 4 位是 die stepping），
-> 器件表里的 `0x03651093` 是掩掉高半字节后的形式，两者都对。
+> The raw IDCODE of this device is `0x43651093` (the top nibble is the die
+> stepping); `0x03651093` in the device tables is the same value with that nibble
+> masked off. Both are correct.
 
-桥接程序相对上游做了 7 处修改（接口自动探测、`sys/io.h` 条件编译、数组越界、
-`writeTDI` 的 TMS 尾部、按连接懒打开、`-s 0` 语义、按 VID/PID 重新枚举），
-其中 **`writeTDI` 的 TMS 尾部** 是必须的：纯数据移位若在最后一位拉高 TMS，
-TAP 会提前离开 Shift-DR，ILA 一类的数据读取会整体错位。
+The bridge carries seven changes against upstream (interface autodetection,
+conditional `sys/io.h`, an array overrun, the TMS tail of `writeTDI`, lazy open
+per connection, the `-s 0` semantics, re-enumeration by VID/PID). The **TMS tail
+of `writeTDI`** is the important one: if TMS is raised on the last bit of a plain
+data shift, the TAP leaves Shift-DR early and every data read (ILA and friends)
+comes back shifted.
 
-## 二、BSCANE2 状态寄存器（替代 ILA）
+## 2. BSCANE2 status register (instead of an ILA)
 
-BASIC 授权不允许 `create_debug_core`，因此在 `rtl/ddr3_test_top.v` 中挂了一个
-`BSCANE2`（`JTAG_CHAIN(1)` = USER1），把内部状态做成 32 位可移位寄存器：
+The BASIC licence does not allow `create_debug_core`, so `rtl/ddr3_test_top.v`
+instantiates a `BSCANE2` (`JTAG_CHAIN(1)` = USER1) that exposes the internal
+state as a 32-bit shift register:
 
-| bit | 含义 |
+| bit | meaning |
 | --- | --- |
 | 0 | `init_calib_complete` |
-| 1 | `error_flag`（读写不一致） |
-| 2 | `test_led`（读写自检通过指示） |
-| 3 | MMCM 锁定（50 → 500 MHz） |
+| 1 | `error_flag` (read/write mismatch) |
+| 2 | `test_led` (read/write self-test passed) |
+| 3 | MMCM locked (50 → 500 MHz) |
 | 4 | `ui_clk_sync_rst` |
 | 5 | `app_rdy` |
 | 6 | `app_wdf_rdy` |
-| 9:8 | 读写状态机 |
+| 9:8 | read/write state machine |
 | 21:10 | MIG XADC `device_temp` |
 | 25:22 | `rd_cnt[3:0]` |
 | 31:28 | magic `0x1` |
 
-读取：`python scripts/bscan_status.py <host> <port>`（TAP reset → IR=0x02 → 32 位移位）。
+Read it with `python scripts/bscan_status.py <host> <port>` (TAP reset → IR=0x02
+→ 32-bit shift).
 
-## 三、DDR3 现状
+## 3. DDR3 status
 
-**已通过。** 此前的失败根因是 MIG 把系统时钟（500 MHz）直接接进了要求 200 MHz 的
-`IDELAYCTRL`，PHY 延迟校准单元锁不住、PHY 一直复位。修复方式见
-[ddr3-bringup.md](ddr3-bringup.md) 的"根因与修复"一节（`scripts/patch_mig_idelay_ref.py`）。
-排查过程中被排除的假设：
+**Passing.** The earlier failure was caused by MIG feeding the 500 MHz system
+clock into an `IDELAYCTRL` that requires 200 MHz: the PHY delay-calibration unit
+could not lock and the PHY stayed in reset. The fix is described in the "root
+cause and fix" section of [ddr3-bringup.md](ddr3-bringup.md)
+(`scripts/patch_mig_idelay_ref.py`). Hypotheses ruled out along the way:
 
-| 假设 | 排除方式 |
+| Hypothesis | How it was ruled out |
 | --- | --- |
-| VCCAUX_IO / DCI 与板上供电不符 | 71 引脚 `VCCAUX_IO HIGH→NORMAL`、`SSTL15_T_DCI→SSTL15`，重编重烧后结果不变 |
-| `sys_rst` 极性接反 | 生成代码 `RST_ACT_LOW = 0`，本设计驱动 `~rst_n`（正常工作时为 0 = 释放） |
-| DDR3 引脚错位 | 与核心板原理图逐一核对：BANK14（LED `B26/C26/D26`、复位 `E21`、晶振 `G22`）、BANK33（A1/A2/A4/A7/A9~A14、BA1、RAS、CKE、NRST）、BANK32（全部 DQS/DM）均吻合 |
+| VCCAUX_IO / DCI does not match the board supply | 71 pins `VCCAUX_IO HIGH→NORMAL`, `SSTL15_T_DCI→SSTL15`, rebuilt and reflashed, result unchanged |
+| `sys_rst` polarity inverted | generated code has `RST_ACT_LOW = 0`; this design drives `~rst_n` (0 = released during normal operation) |
+| DDR3 pins mismatched | checked against the core-board schematic: BANK14 (LEDs `B26/C26/D26`, reset `E21`, oscillator `G22`), BANK33 (A1/A2/A4/A7/A9–A14, BA1, RAS, CKE, NRST) and BANK32 (all DQS/DM) all agree |
 
-修复后实测：500 MHz（DDR3-1000）/ 4:1 下校准通过，读写自检 `error_flag` 恒 0，
-die 温度 41.3 °C。
+After the fix: calibration passes at 500 MHz (DDR3-1000) / 4:1, the read/write
+self-test `error_flag` stays 0 and the die temperature is 41.3 °C.
 
-## 四、环境约束（踩过的坑）
+## 4. Environment constraints (traps hit on the way)
 
-| 现象 | 原因 / 处理 |
+| Symptom | Cause / handling |
 | --- | --- |
-| `create_debug_core` 被拒 | BASIC 授权不含 debug core；改用 BSCANE2 方案 |
-| MIG 复用厂商 `.xci` 失败 | 该 `.xci` 面向 XC7K70T 且存储时钟 800 MHz，超出当前允许区间（AR 67179）；需在 GUI 内为本器件重生成 |
-| 批处理 `read_ip` 失败 | 会触发 IP 重新生成并复现器件不匹配/文件投递错误；改为直接编译 GUI 生成的 RTL |
-| `place_design` 报 `IO Clock Placer failed` | G22 与 MMCM 不在同一 CMT 列；对 `clk_50m_IBUF` 施加 `CLOCK_DEDICATED_ROUTE FALSE`，且**必须在综合之后**（XDC 早于综合会静默丢弃） |
-| bitgen 报 `DRC RTRES-1` | 不要给走 BUFG 的 500 MHz 网络标 `BACKBONE` |
-| XDC 里 `BACKBONE` 无效 | 见上：net 名在综合前不存在 |
-| Vivado 扫不到器件（`No devices detected`） | 提高 XVC TCK 到 15 MHz 后出现；Vivado 侧保持 3.75 MHz 即可。若仍失败，重启 XVC 服务可恢复（长时间多会话后的 CH347/USB 状态残留） |
+| `create_debug_core` rejected | the BASIC licence has no debug core; switched to the BSCANE2 approach |
+| reusing the vendor `.xci` fails | that `.xci` targets XC7K70T with an 800 MHz memory clock, outside the allowed range (AR 67179); regenerate for this device in the GUI |
+| batch `read_ip` fails | it triggers IP regeneration and reproduces the device-mismatch/file-delivery errors; compile the GUI-generated RTL directly instead |
+| `place_design` reports `IO Clock Placer failed` | G22 and the MMCM are not in the same CMT column; apply `CLOCK_DEDICATED_ROUTE FALSE` to `clk_50m_IBUF`, and **only after synthesis** (an XDC read earlier is silently dropped) |
+| bitgen reports `DRC RTRES-1` | do not mark the 500 MHz net that goes through BUFG as `BACKBONE` |
+| `BACKBONE` in the XDC has no effect | see above: the net name does not exist before synthesis |
+| Vivado cannot see the device (`No devices detected`) | appears after raising the XVC TCK to 15 MHz; keep Vivado at 3.75 MHz. If it still fails, restart the XVC service (leftover CH347/USB state after long multi-session use) |
 
-## 五、复现步骤
+## 5. Reproducing
 
 ```bash
-# 1) 板级引脚（已随仓库提供）
-constraints/ddr3_pins.xdc      # 71 个 DDR3 引脚（源自厂商 UCF）
+# 1) board-level pin constraints (shipped with the repo)
+constraints/ddr3_pins.xdc      # 71 DDR3 pins (from the vendor UCF)
 constraints/ddr3_test.xdc      # clk G22 / rst E21 / led B26,C26,D26
 
-# 2) 在 Vivado GUI 中为本器件生成 MIG（设置见 docs/ddr3-bringup.md），
-#    然后把生成的源码放到：
+# 2) generate MIG for this device in the Vivado GUI (settings in docs/ddr3-bringup.md),
+#    then put the generated sources in:
 #      mig_gen/mig_7series_0/user_design/rtl/**
 #      mig_gen/mig_7series_0/user_design/constraints/mig_7series_0.xdc
 
-# 3) 出 bitstream
+# 3) build the bitstream
 vivado -mode batch -source scripts/build_ddr3_flat.tcl
 
-# 4) 烧写（工作站侧，经 XVC）
+# 4) program (workstation side, over XVC)
 vivado -mode batch -source scripts/program_ddr3.tcl
 
-# 5) 读状态寄存器
+# 5) read the status register
 python scripts/bscan_status.py 127.0.0.1 2542 --loop 3
 ```
 
-## 六、文件索引
+## 6. File index
 
-| 文件 | 用途 |
+| File | Purpose |
 | --- | --- |
-| `rtl/ddr3_test_top.v` | DDR3 bring-up 顶层（时钟、MIG 例化、BSCANE2 状态字） |
-| `rtl/vendor/ddr3_rw.v` | 厂商读写自检逻辑（已去除其内置 ILA 例化） |
-| `constraints/ddr3_pins.xdc` | 71 个 DDR3 引脚 |
-| `constraints/ddr3_test.xdc` | 板级 clk/rst/led 引脚 |
-| `scripts/build_ddr3_flat.tcl` | 非工程流程构建（MIG RTL 当普通源码） |
-| `scripts/bscan_status.py` | 经 XVC 读 BSCANE2 状态字 |
-| `scripts/crosscheck_pins.py` | MIG 引脚 vs LiteX 引脚表交叉核对 |
-| `docs/ddr3-bringup.md` | 详细过程、证据、逐项排除记录 |
+| `rtl/ddr3_test_top.v` | DDR3 bring-up top level (clocks, MIG instance, BSCANE2 status word) |
+| `rtl/vendor/ddr3_rw.v` | vendor read/write self-test logic (its built-in ILA instance removed) |
+| `constraints/ddr3_pins.xdc` | 71 DDR3 pins |
+| `constraints/ddr3_test.xdc` | board clk/rst/led pins |
+| `scripts/build_ddr3_flat.tcl` | non-project build flow (MIG RTL as plain sources) |
+| `scripts/bscan_status.py` | reads the BSCANE2 status word over XVC |
+| `scripts/crosscheck_pins.py` | cross-checks MIG pins against the LiteX pin list |
+| `docs/ddr3-bringup.md` | detailed log, evidence, per-hypothesis elimination record |
 
-## 七、下一步
+## 7. Next steps
 
-1. 测量 DDR3 供电与 VREF/VTT；
-2. 按 ÷4 输入时钟重生成 MIG（125 MHz），复测校准；
-3. 校准通过后，用现有的 BSCANE2 通路把读写自检的结果读出来，再考虑 ILA（需授权）或继续使用自建观测通路。
+1. Measure the DDR3 supplies and VREF/VTT;
+2. regenerate MIG with a ÷4 input clock (125 MHz) and re-run calibration;
+3. once calibration is stable, read the read/write self-test result through the
+   existing BSCANE2 path, then consider an ILA (needs a licence) or keep extending
+   the self-built observation path.

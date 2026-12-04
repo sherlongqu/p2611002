@@ -1,65 +1,65 @@
 
-
  module ddr3_rw (          
-     input                    ui_clk,                //用户时钟
-     input                    ui_clk_sync_rst,       //复位,高有效
-     input                    init_calib_complete,   //DDR3初始化完成
-     input                    app_rdy,               //MIG 命令接收准备好标致
-     input                    app_wdf_rdy,           //MIG数据接收准备好
-     input                    app_rd_data_valid,     //读数据有效
-     input          [255:0]   app_rd_data,           //用户读数据
-     output reg     [28:0]    app_addr,              //DDR3地址                      
-     output                   app_en,                //MIG IP发送命令使能
-     output                   app_wdf_wren,          //用户写数据使能
-     output                   app_wdf_end,           //突发写当前时钟最后一个数据 
-     output         [2:0]     app_cmd,               //MIG IP核操作命令，读或者写
-     output reg     [255:0]   app_wdf_data,          //用户写数据
-     output reg     [1 :0]    state,                 //读写状态
-     output reg     [25:0]    rd_addr_cnt,           //用户读地址计数
-     output reg     [25:0]    wr_addr_cnt,           //用户写地址计数
-     output reg     [25:0]    rd_cnt,                //实际读地址标记
-     output reg               error_flag,            //读写错误标志
-     output reg               led                    //读写测试结果指示灯
+     input                    ui_clk,                // user clock
+     input                    ui_clk_sync_rst,       // reset, active high
+     input                    init_calib_complete,   // DDR3 initialisation done
+     input                    app_rdy,               // MIG ready to accept a command
+     input                    app_wdf_rdy,           // MIG ready to accept write data
+     input                    app_rd_data_valid,     // read data valid
+     input          [255:0]   app_rd_data,           // user read data
+     output reg     [28:0]    app_addr,              // DDR3 address
+     output                   app_en,                // MIG command enable
+     output                   app_wdf_wren,          // user write data enable
+     output                   app_wdf_end,           // last write beat of the burst
+     output         [2:0]     app_cmd,               // MIG command: read or write
+     output reg     [255:0]   app_wdf_data,          // user write data
+     output reg     [1 :0]    state,                 // read/write state
+     output reg     [25:0]    rd_addr_cnt,           // user read address counter
+     output reg     [25:0]    wr_addr_cnt,           // user write address counter
+     output reg     [25:0]    rd_cnt,                // actual read beat counter
+     output reg               error_flag,            // read/write error flag
+     output reg               led                    // read/write test result LED
      );
  
  //parameter define
- parameter  TEST_LENGTH = 33554432;  // 2^25次方
+ parameter  TEST_LENGTH = 33554432;  // 2^25
  parameter  L_TIME = 32'd5_000_0000;
- parameter  IDLE        = 2'd0;            //空闲状态
- parameter  WRITE       = 2'd1;            //写状态
- parameter  WAIT        = 2'd2;            //读到写过度等待
- parameter  READ        = 2'd3;            //读状态
+ parameter  IDLE        = 2'd0;            // idle
+ parameter  WRITE       = 2'd1;            // write
+ parameter  WAIT        = 2'd2;            // wait between write and read
+ parameter  READ        = 2'd3;            // read
  
  //reg define
- reg  [31:0]  led_cnt;    //led计数
+ reg  [31:0]  led_cnt;    // LED counter
  
  reg   flag ;
  //wire define
- wire         error;     //读写错误标记
- wire         rst_n;     //复位，低有效
+ wire         error;     // read/write mismatch flag
+ wire         rst_n;     // reset, active low
  
   //*****************************************************
  //**                    main code
  //***************************************************** 
  
  assign rst_n = ~ui_clk_sync_rst;
- //读信号有效，且读出的数不是写入的数时，将错误标志位拉高
+ // read data is valid and differs from what was written -> raise the error flag
 assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
  
- //在写状态MIG IP 命令接收和数据接收都准备好,或者在读状态命令接收准备好，此时拉高使能信号，
+ // in WRITE, both command and data paths must be ready; in READ only the command
+ // path has to be ready. Enable the transfer accordingly.
  assign app_en = ((state == WRITE && (app_rdy && app_wdf_rdy))
                  ||(state == READ && app_rdy)) ? 1'b1:1'b0;
                  
- //在写状态,命令接收和数据接收都准备好，此时拉高写使能
+ // in WRITE with both paths ready, assert the write enable
  assign app_wdf_wren = (state == WRITE && (app_rdy && app_wdf_rdy)) ? 1'b1:1'b0;
  
- //由于DDR3芯片时钟和用户时钟的分频选择4:1，突发长度为8，故两个信号相同
+ // with a 4:1 PHY-to-controller ratio and burst length 8 the two signals coincide
  assign app_wdf_end = app_wdf_wren; 
  
- //处于读的时候命令值为1，其他时候命令值为0
+ // command value 1 while reading, 0 otherwise
  assign app_cmd = (state == READ) ? 3'd1 :3'd0;  
      
- //DDR3读写逻辑实现
+ // DDR3 read/write sequencer
  always @(posedge ui_clk or negedge rst_n) begin
      if((~rst_n)||(error_flag)) begin 
          state    <= IDLE;          
@@ -68,7 +68,7 @@ assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
          rd_addr_cnt  <= 26'd0;       
          app_addr     <= 28'd0;          
      end
-     else if(init_calib_complete)begin               //MIG IP核初始化完成
+     else if(init_calib_complete)begin               // MIG initialisation done
          case(state)
              IDLE:begin
                  state    <= WRITE;
@@ -79,31 +79,31 @@ assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
               end
              WRITE:begin
                  if(wr_addr_cnt == TEST_LENGTH - 1 &&(app_rdy && app_wdf_rdy))
-                     state    <= WAIT;                  //写到设定的长度跳到等待状态
-                 else if(app_rdy && app_wdf_rdy)begin   //写条件满足
-                     app_wdf_data <= app_wdf_data + 1;  //写数据自加
-                     wr_addr_cnt  <= wr_addr_cnt + 1;   //写地址自加
-                     app_addr     <= app_addr + 8;      //DDR3 地址加8
+                     state    <= WAIT;                  // reached the length -> wait
+                 else if(app_rdy && app_wdf_rdy)begin   // write conditions met
+                     app_wdf_data <= app_wdf_data + 1;  // increment write data
+                     wr_addr_cnt  <= wr_addr_cnt + 1;   // increment write address
+                     app_addr     <= app_addr + 8;      // DDR3 address += 8
                  end
-                 else begin                             //写条件不满足，保持当前值
+                 else begin                             // otherwise hold
                      app_wdf_data <= app_wdf_data;      
                      wr_addr_cnt  <= wr_addr_cnt;
                      app_addr     <= app_addr; 
                  end
                end
              WAIT:begin                                                  
-                 state   <= READ;                     //下一个时钟，跳到读状态
-                 rd_addr_cnt <= 24'd0;                //读地址复位
-                 app_addr    <= 28'd0;                //DDR3读从地址0开始
+                 state   <= READ;                     // next cycle: start reading
+                 rd_addr_cnt <= 24'd0;                // reset the read address
+                 app_addr    <= 28'd0;                // read from address 0
                end
-             READ:begin                               //读到设定的地址长度    
+             READ:begin                               // read up to the test length
                  if(rd_addr_cnt == TEST_LENGTH - 1 && app_rdy)
-                     state   <= IDLE;                   //则跳到空闲状态 
-                 else if(app_rdy)begin                  //若MIG已经准备好,则开始读
-                     rd_addr_cnt <= rd_addr_cnt + 1'd1; //用户地址每次加一
-                     app_addr    <= app_addr + 8;       //DDR3地址加8
+                     state   <= IDLE;                   // done -> idle
+                 else if(app_rdy)begin                  // MIG ready -> read
+                     rd_addr_cnt <= rd_addr_cnt + 1'd1; // user address +1
+                     app_addr    <= app_addr + 8;       // DDR3 address += 8
                  end
-                 else begin                             //若MIG没准备好,则保持原值
+                 else begin                             // not ready -> hold
                      rd_addr_cnt <= rd_addr_cnt;
                      app_addr    <= app_addr; 
                  end
@@ -119,17 +119,17 @@ assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
      end
  end   
                          
- //对DDR3实际读数据个数编号计数
+ // count the beats actually read back
  always @(posedge ui_clk or negedge rst_n) begin
      if(~rst_n) 
-         rd_cnt  <= 0;              //若计数到读写长度，且读有效，地址计数器则置0                                    
+         rd_cnt  <= 0;              // reset the counter                                    
      else if(app_rd_data_valid && rd_cnt == TEST_LENGTH - 1)
-          rd_cnt <= 0;              //其他条件只要读有效，每个时钟自增1
+          rd_cnt <= 0;              // wrap after the test length
      else if (app_rd_data_valid )
-         rd_cnt <= rd_cnt + 1;
+         rd_cnt <= rd_cnt + 1;      // one per valid read beat
  end
  
- //寄存状态标志位
+ // latch the error condition
  always @(posedge ui_clk or negedge rst_n) begin
      if(~rst_n) 
          error_flag <= 0;
@@ -137,7 +137,7 @@ assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
          error_flag <= 1;
   end
   
- //led指示效果控制
+ // LED indication
  always @(posedge ui_clk or negedge rst_n) begin
       if((~rst_n) || (~init_calib_complete )) begin
          led_cnt <= 0;
@@ -145,15 +145,15 @@ assign error = (app_rd_data_valid && (rd_cnt!=app_rd_data));
          flag <= 0 ;
      end
      else begin
-          if(error_flag||(flag==1))begin                        //读写测试错误         
-             led <= 1'b1;                       //led灯常灭
+          if(error_flag||(flag==1))begin                        // read/write test failed
+             led <= 1'b1;                       // LED stays off
              flag <= 1 ;
           end
-          else begin                            //读写测试正常
+          else begin                            // read/write test healthy
              led_cnt <= led_cnt + 25'd1;
              if(led_cnt == L_TIME - 1'b1) begin
              led_cnt <= 25'd0;
-             led <= ~led;                      //led灯闪烁
+             led <= ~led;                      // blink
              end                    
           end
        end

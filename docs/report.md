@@ -1,6 +1,5 @@
 # Kintex-7 XC7K325T Core Board: Hardware Bring-Up, SoC Architecture & RISC-V Linux Report
 
-**Date:** November 28, 2026  
 **Target Device:** Xilinx Kintex-7 `XC7K325T-2FFG676`  
 **Status:** JTAG Pipeline Verified; Bare-Metal SoC + LiteX `VexRiscv-SMP` Linux Stack (`OpenSBI` + `Linux v6.6` + `BusyBox`) Implemented
 

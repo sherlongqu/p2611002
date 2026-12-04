@@ -27,7 +27,7 @@ openFPGALoader -c ch347_jtag <design.bit>
 openFPGALoader -c ch347_jtag -f --fpga-part xc7k325tffg676 <design.bit>
 ```
 
-## Project Status (2026-11)
+## Project Status
 
 | Subsystem | Status |
 | :--- | :--- |
@@ -42,7 +42,7 @@ See the [bring-up summary](docs/bring-up-summary.md) for details.
 
 - [Toolchain & Environment Setup](docs/environment-setup.md)
 - [Core Board Bring-up & Debug Workflow Report](docs/report.md)
-- [Bring-up Summary (2026-11-28/29)](docs/bring-up-summary.md)
+- [Bring-up summary](docs/bring-up-summary.md)
 - [DDR3 MIG bring-up log](docs/ddr3-bringup.md)
 
 ## License
